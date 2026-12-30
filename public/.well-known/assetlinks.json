@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.aondoaver.memora",
+      "sha256_cert_fingerprints": [
+        "A1:87:EC:C6:67:A7:FE:3A:97:06:6E:D5:4E:31:5E:1F:E9:86:7E:CF:6C:45:BE:E3:1B:C6:E2:65:CA:34:FB:0F"
+      ]
+    }
+  }
+]

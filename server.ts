@@ -75,6 +75,22 @@ function parseJsonSafe<T>(text: string | undefined, fallback: T): T {
 const app = express();
 app.use(express.json({ limit: "15mb" }));
 
+// Explicitly serve Android Digital Asset Links (express.static ignores dotfiles by default)
+app.get("/.well-known/assetlinks.json", (_req, res) => {
+  const candidates = [
+    path.resolve(__dirname, "public", ".well-known", "assetlinks.json"),
+    path.resolve(__dirname, "dist", ".well-known", "assetlinks.json"),
+  ];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) {
+    res.status(404).json({ error: "assetlinks.json not found" });
+    return;
+  }
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.sendFile(filePath);
+});
+
 app.post("/api/analyze-photo", async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
