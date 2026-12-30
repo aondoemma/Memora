@@ -206,10 +206,14 @@ export function SettingsModal({
 
           <div className="overflow-y-auto px-5 py-5 space-y-6">
             {(authError || authNotice) && (
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 {authError && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 flex items-start justify-between gap-2">
-                    <span>{authError}</span>
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 flex items-start justify-between gap-2 overflow-hidden">
+                    <span className="min-w-0 flex-1 break-words leading-relaxed">
+                      {authError.startsWith("{")
+                        ? "Cloud sync ran into a temporary permissions issue. Please tap Back up to cloud to retry."
+                        : authError}
+                    </span>
                     <button
                       type="button"
                       onClick={clearAuthMessages}
@@ -221,7 +225,7 @@ export function SettingsModal({
                   </div>
                 )}
                 {authNotice && (
-                  <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-700">
+                  <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-700 break-words leading-relaxed">
                     {authNotice}
                   </div>
                 )}

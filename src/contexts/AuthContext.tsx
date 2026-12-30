@@ -69,13 +69,27 @@ function formatAuthError(err: unknown, providerLabel?: string): string | null {
       return "This domain isn't authorized for sign-in yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.";
     case "auth/network-request-failed":
       return "Network error. Please check your internet connection.";
-    default:
-      return err instanceof Error ? err.message : "Could not complete sign-in.";
+    default: {
+      const raw = err instanceof Error ? err.message : "";
+      if (raw.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(raw) as { error?: string };
+          if (parsed?.error?.toLowerCase().includes("permission")) {
+            return "Could not sync account permissions yet. Please try again in a moment.";
+          }
+          if (parsed?.error) return parsed.error;
+        } catch {
+          // fall through
+        }
+      }
+      return raw || "Could not complete sign-in.";
+    }
   }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [, setUserVersion] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authMethod, setAuthMethod] = useState<"google" | "apple" | "email" | null>(null);
@@ -184,6 +198,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Non-fatal if verification email rate-limited
         }
         setUser(auth.currentUser);
+        setUserVersion((v) => v + 1);
         return result.user;
       } catch (err) {
         setAuthError(formatAuthError(err, "Email/Password sign-up"));
@@ -231,7 +246,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await reload(auth.currentUser);
       const refreshed = auth.currentUser;
-      setUser(refreshed ? ({ ...refreshed } as User) : null);
+      setUser(refreshed);
+      setUserVersion((v) => v + 1);
       if (refreshed?.emailVerified) {
         await ensureUserProfile(refreshed);
         setAuthNotice("Email verified! Cloud sync is now active.");

@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -112,50 +113,70 @@ export interface CloudPhotoDoc {
   analyzed: boolean;
 }
 
+const profileSyncInFlight = new Map<string, Promise<void>>();
+
 export async function ensureUserProfile(user: User): Promise<void> {
   if (!user.emailVerified) return;
   const uid = safeId(user.uid);
+  const existingPromise = profileSyncInFlight.get(uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
   const path = `users/${uid}`;
   const ref = doc(db, "users", uid);
-  const displayName = clampString(user.displayName ?? user.email?.split("@")[0], 100, "Memora User");
+  const displayName = clampString(
+    user.displayName ?? user.email?.split("@")[0],
+    100,
+    "Memora User"
+  );
   const email = clampString(user.email ?? "", 254);
   const photoURL = clampString(user.photoURL ?? "", 1024);
 
   if (!email) return;
 
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      const payload: Record<string, unknown> = {
-        uid,
-        displayName,
-        email,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (photoURL) payload.photoURL = photoURL;
-      await setDoc(ref, payload);
-      return;
-    }
+  const task = (async () => {
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) {
+          const payload: Record<string, unknown> = {
+            uid,
+            displayName,
+            email,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (photoURL) payload.photoURL = photoURL;
+          tx.set(ref, payload);
+          return;
+        }
 
-    const data = snap.data();
-    const needsUpdate =
-      data.displayName !== displayName ||
-      data.email !== email ||
-      (photoURL && data.photoURL !== photoURL);
+        const data = snap.data();
+        const needsUpdate =
+          data.displayName !== displayName ||
+          data.email !== email ||
+          (photoURL && data.photoURL !== photoURL);
 
-    if (needsUpdate) {
-      const patch: Record<string, unknown> = {
-        displayName,
-        email,
-        updatedAt: serverTimestamp(),
-      };
-      if (photoURL) patch.photoURL = photoURL;
-      await updateDoc(ref, patch);
+        if (needsUpdate) {
+          const patch: Record<string, unknown> = {
+            displayName,
+            email,
+            updatedAt: serverTimestamp(),
+          };
+          if (photoURL) patch.photoURL = photoURL;
+          tx.update(ref, patch);
+        }
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } finally {
+      profileSyncInFlight.delete(uid);
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  })();
+
+  profileSyncInFlight.set(uid, task);
+  return task;
 }
 
 export async function fetchCloudLibrary(uid: string): Promise<{
