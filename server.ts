@@ -1,0 +1,601 @@
+import "dotenv/config";
+import express from "express";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { GoogleGenAI } from "@google/genai";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === "production";
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: { "User-Agent": "aistudio-build" },
+    timeout: 25_000,
+  },
+});
+
+const ALLOWED_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+const SCENE_CATEGORIES = [
+  "Coast & Beach",
+  "Mountains & Nature",
+  "Food & Dining",
+  "City & Streets",
+  "Indoors & Home",
+  "Portraits & People",
+  "Pets & Animals",
+  "Night & Lights",
+  "Architecture",
+  "Travel & Transit",
+  "Everyday",
+];
+
+function extractGeminiError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("API_KEY_INVALID") || raw.includes("PERMISSION_DENIED") || raw.includes("403")) {
+    return {
+      status: 403,
+      message: "Gemini API access failed. Please verify your API key in Settings > Secrets.",
+    };
+  }
+  if (raw.includes("RESOURCE_EXHAUSTED") || raw.includes("429")) {
+    return {
+      status: 429,
+      message: "Gemini API rate limit reached. Please wait a moment and try again.",
+    };
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    return {
+      status: 500,
+      message: "GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets.",
+    };
+  }
+  return {
+    status: 500,
+    message: raw || "Unable to complete scene analysis.",
+  };
+}
+
+function parseJsonSafe<T>(text: string | undefined, fallback: T): T {
+  if (!text) return fallback;
+  const cleaned = text.trim().replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+  return JSON.parse(cleaned) as T;
+}
+
+const app = express();
+app.use(express.json({ limit: "15mb" }));
+
+app.post("/api/analyze-photo", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: "GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.",
+      });
+      return;
+    }
+
+    const { imageBase64, mimeType } = req.body ?? {};
+    if (typeof imageBase64 !== "string" || imageBase64.length === 0) {
+      res.status(400).json({ error: "Missing image data." });
+      return;
+    }
+    if (imageBase64.length > 12_000_000) {
+      res.status(413).json({ error: "Image payload is too large. Please upload a smaller image." });
+      return;
+    }
+
+    const safeMime =
+      typeof mimeType === "string" && ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : "image/jpeg";
+    const base64Data = imageBase64.includes(",")
+      ? imageBase64.slice(imageBase64.indexOf(",") + 1)
+      : imageBase64;
+
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.5-flash-lite",
+      store: false,
+      system_instruction:
+        "You are a fast photo scene indexer. Inspect the image and return concise, accurate scene metadata for search. Choose sceneCategory strictly from the enum. Keep descriptions short (1 sentence) and tags practical.",
+      generation_config: { thinking_level: "minimal" },
+      input: [
+        {
+          type: "image",
+          mime_type: safeMime,
+          data: base64Data,
+        },
+        {
+          type: "text",
+          text: "Analyze this photo's scene, setting, lighting, dominant color, objects, and atmosphere for a personal photo organizer.",
+        },
+      ],
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: {
+          type: "object",
+          properties: {
+            title: {
+              type: "string",
+              description: "Short natural 2 to 5 word title for the photo.",
+            },
+            sceneCategory: {
+              type: "string",
+              enum: SCENE_CATEGORIES,
+              description: "Best fitting primary scene category.",
+            },
+            sceneDescription: {
+              type: "string",
+              description: "Concise 1 to 2 sentence natural description of the visible scene and lighting.",
+            },
+            tags: {
+              type: "array",
+              items: { type: "string" },
+              description: "6 to 10 lowercase single or two-word searchable visual tags (objects, environment, weather, lighting, colors, mood).",
+            },
+            mood: {
+              type: "string",
+              description: "One lowercase word describing the atmosphere, such as warm, serene, crisp, cozy, moody, or vibrant.",
+            },
+            timeOfDay: {
+              type: "string",
+              enum: ["morning", "midday", "golden hour", "evening", "night", "indoor"],
+              description: "Best estimate of lighting time of day.",
+            },
+            setting: {
+              type: "string",
+              enum: ["outdoor", "indoor"],
+              description: "Whether the photo is primarily outdoors or indoors.",
+            },
+            dominantColor: {
+              type: "string",
+              description: "Single hex color code representing the dominant palette tone, e.g. #D98A4E.",
+            },
+          },
+          required: [
+            "title",
+            "sceneCategory",
+            "sceneDescription",
+            "tags",
+            "mood",
+            "timeOfDay",
+            "setting",
+            "dominantColor",
+          ],
+        },
+      },
+    });
+
+    const parsed = parseJsonSafe<{
+      title?: string;
+      sceneCategory?: string;
+      sceneDescription?: string;
+      tags?: string[];
+      mood?: string;
+      timeOfDay?: string;
+      setting?: string;
+      dominantColor?: string;
+    }>(interaction.output_text, {});
+
+    const cleanCategory =
+      typeof parsed.sceneCategory === "string" && SCENE_CATEGORIES.includes(parsed.sceneCategory)
+        ? parsed.sceneCategory
+        : "Everyday";
+
+    const cleanColor =
+      typeof parsed.dominantColor === "string" && /^#[0-9A-Fa-f]{6}$/.test(parsed.dominantColor)
+        ? parsed.dominantColor
+        : "#64748B";
+
+    const cleanTags = Array.isArray(parsed.tags)
+      ? parsed.tags
+          .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+          .map((t) => t.trim().toLowerCase())
+          .slice(0, 12)
+      : [];
+
+    res.json({
+      title: typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : "Untitled Photo",
+      sceneCategory: cleanCategory,
+      sceneDescription:
+        typeof parsed.sceneDescription === "string" ? parsed.sceneDescription.trim() : "",
+      tags: cleanTags,
+      mood: typeof parsed.mood === "string" && parsed.mood.trim() ? parsed.mood.trim().toLowerCase() : "calm",
+      timeOfDay:
+        typeof parsed.timeOfDay === "string" &&
+        ["morning", "midday", "golden hour", "evening", "night", "indoor"].includes(parsed.timeOfDay)
+          ? parsed.timeOfDay
+          : "midday",
+      setting: parsed.setting === "indoor" ? "indoor" : "outdoor",
+      dominantColor: cleanColor,
+    });
+  } catch (err) {
+    console.error("Error analyzing photo:", err);
+    const { status, message } = extractGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/search-scenes", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: "GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.",
+      });
+      return;
+    }
+
+    const { query, photos } = req.body ?? {};
+    if (typeof query !== "string" || query.trim().length === 0) {
+      res.status(400).json({ error: "Search query is required." });
+      return;
+    }
+    if (query.length > 300) {
+      res.status(400).json({ error: "Search query is too long." });
+      return;
+    }
+    if (!Array.isArray(photos) || photos.length === 0) {
+      res.json({ matches: [], suggestions: [] });
+      return;
+    }
+
+    const validPhotos = photos.slice(0, 500).map((p: Record<string, unknown>) => ({
+      id: String(p.id ?? ""),
+      title: String(p.title ?? "").slice(0, 80),
+      sceneCategory: String(p.sceneCategory ?? "").slice(0, 40),
+      sceneDescription: String(p.sceneDescription ?? "").slice(0, 260),
+      tags: Array.isArray(p.tags)
+        ? p.tags.slice(0, 12).map((t) => String(t).slice(0, 32))
+        : [],
+      mood: String(p.mood ?? "").slice(0, 30),
+      timeOfDay: String(p.timeOfDay ?? "").slice(0, 24),
+      setting: String(p.setting ?? "").slice(0, 16),
+    }));
+
+    const validIds = new Set(validPhotos.map((p) => p.id));
+
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.5-flash-lite",
+      store: false,
+      system_instruction:
+        "You are a semantic scene search engine for a personal photo gallery. Given a natural language search query and an index of photos, return only genuinely relevant photo IDs ranked best-match first, with a brief natural-language reason (max 10 words) explaining why each matches the query. Think semantically (e.g., 'cozy' matches warm indoor reading rooms or coffee; 'sunset' matches golden hour beaches; 'rain' matches wet streets with umbrellas). Return an empty matches array if nothing actually fits. Also return 2 to 4 short clickable follow-up scene search suggestions inspired by the library.",
+      generation_config: { thinking_level: "minimal" },
+      input: JSON.stringify({
+        query: query.trim(),
+        library: validPhotos,
+      }),
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: {
+          type: "object",
+          properties: {
+            matches: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string", description: "Exact photo id from the library." },
+                  reason: {
+                    type: "string",
+                    description: "Short plain-language reason why this photo matches (max 10 words).",
+                  },
+                  relevance: {
+                    type: "number",
+                    description: "Relevance score from 0 to 1.",
+                  },
+                },
+                required: ["id", "reason", "relevance"],
+              },
+            },
+            suggestions: {
+              type: "array",
+              items: { type: "string" },
+              description: "2 to 4 short related scene search phrases (2 to 4 words each).",
+            },
+          },
+          required: ["matches", "suggestions"],
+        },
+      },
+    });
+
+    const parsed = parseJsonSafe<{
+      matches?: Array<{ id?: string; reason?: string; relevance?: number }>;
+      suggestions?: string[];
+    }>(interaction.output_text, { matches: [], suggestions: [] });
+
+    const seen = new Set<string>();
+    const matches = (Array.isArray(parsed.matches) ? parsed.matches : [])
+      .filter(
+        (m): m is { id: string; reason?: string; relevance?: number } =>
+          typeof m?.id === "string" && validIds.has(m.id) && !seen.has(m.id)
+      )
+      .map((m) => {
+        seen.add(m.id);
+        return {
+          id: m.id,
+          reason: typeof m.reason === "string" ? m.reason.trim().slice(0, 80) : "Matches scene description",
+          relevance: typeof m.relevance === "number" ? Math.max(0, Math.min(1, m.relevance)) : 0.7,
+        };
+      });
+
+    const suggestions = (Array.isArray(parsed.suggestions) ? parsed.suggestions : [])
+      .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      .map((s) => s.trim())
+      .slice(0, 4);
+
+    res.json({ matches, suggestions });
+  } catch (err) {
+    console.error("Error searching scenes:", err);
+    const { status, message } = extractGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/generate-smart-albums", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: "GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.",
+      });
+      return;
+    }
+
+    const { photos, existingAlbumNames } = req.body ?? {};
+    if (!Array.isArray(photos) || photos.length < 2) {
+      res.json({ suggestions: [] });
+      return;
+    }
+
+    const validPhotos = photos.slice(0, 400).map((p: Record<string, unknown>) => ({
+      id: String(p.id ?? ""),
+      title: String(p.title ?? "").slice(0, 80),
+      sceneCategory: String(p.sceneCategory ?? "").slice(0, 40),
+      sceneDescription: String(p.sceneDescription ?? "").slice(0, 220),
+      tags: Array.isArray(p.tags)
+        ? p.tags.slice(0, 10).map((t) => String(t).slice(0, 28))
+        : [],
+      mood: String(p.mood ?? "").slice(0, 28),
+      timeOfDay: String(p.timeOfDay ?? "").slice(0, 24),
+      setting: String(p.setting ?? "").slice(0, 16),
+      dateTaken: String(p.dateTaken ?? "").slice(0, 16),
+    }));
+
+    const validIds = new Set(validPhotos.map((p) => p.id));
+    const existingList = Array.isArray(existingAlbumNames)
+      ? existingAlbumNames.slice(0, 40).map((n) => String(n).slice(0, 60))
+      : [];
+
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.5-flash-lite",
+      store: false,
+      system_instruction:
+        "You curate thoughtful, cohesive photo albums for a mobile gallery app called Memora. Group the provided photos into 2 to 4 smart albums based on shared themes, lighting, outdoor/indoor atmosphere, events, or dates. Each album must have at least 2 photos using exact photo IDs from the input. Give each album a warm, concise human title (2 to 4 words) and avoid duplicating existing album names.",
+      generation_config: { thinking_level: "minimal" },
+      input: JSON.stringify({
+        existingAlbums: existingList,
+        library: validPhotos,
+      }),
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: {
+          type: "object",
+          properties: {
+            suggestions: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string", description: "Short curated album title (2 to 4 words)." },
+                  description: { type: "string", description: "One crisp sentence describing why these photos belong together." },
+                  theme: { type: "string", description: "Short 1 to 2 word theme such as Golden Hour, Outdoors, Cozy, or Travel." },
+                  photoIds: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Exact photo IDs belonging to this smart album (at least 2).",
+                  },
+                },
+                required: ["name", "description", "theme", "photoIds"],
+              },
+            },
+          },
+          required: ["suggestions"],
+        },
+      },
+    });
+
+    const parsed = parseJsonSafe<{
+      suggestions?: Array<{
+        name?: string;
+        description?: string;
+        theme?: string;
+        photoIds?: string[];
+      }>;
+    }>(interaction.output_text, { suggestions: [] });
+
+    const existingLower = new Set(existingList.map((n) => n.toLowerCase()));
+    const suggestions = (Array.isArray(parsed.suggestions) ? parsed.suggestions : [])
+      .map((s) => {
+        const cleanIds = Array.from(
+          new Set(
+            (Array.isArray(s.photoIds) ? s.photoIds : []).filter(
+              (id): id is string => typeof id === "string" && validIds.has(id)
+            )
+          )
+        );
+        return {
+          name: typeof s.name === "string" ? s.name.trim().slice(0, 48) : "",
+          description: typeof s.description === "string" ? s.description.trim().slice(0, 140) : "",
+          theme: typeof s.theme === "string" ? s.theme.trim().slice(0, 28) : "Theme",
+          photoIds: cleanIds,
+        };
+      })
+      .filter((s) => s.name && s.photoIds.length >= 2 && !existingLower.has(s.name.toLowerCase()))
+      .slice(0, 4);
+
+    res.json({ suggestions });
+  } catch (err) {
+    console.error("Error generating smart albums:", err);
+    const { status, message } = extractGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/assistant-chat", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: "GEMINI_API_KEY is not configured on the server. Please check Settings > Secrets.",
+      });
+      return;
+    }
+
+    const { message, history, photos, useWebSearch } = req.body ?? {};
+    if (typeof message !== "string" || !message.trim()) {
+      res.status(400).json({ error: "Message is required." });
+      return;
+    }
+    if (message.length > 600) {
+      res.status(400).json({ error: "Message is too long." });
+      return;
+    }
+
+    const validPhotos = (Array.isArray(photos) ? photos : [])
+      .slice(0, 250)
+      .map((p: Record<string, unknown>) => ({
+        id: String(p.id ?? ""),
+        title: String(p.title ?? "").slice(0, 80),
+        sceneCategory: String(p.sceneCategory ?? "").slice(0, 40),
+        sceneDescription: String(p.sceneDescription ?? "").slice(0, 200),
+        tags: Array.isArray(p.tags)
+          ? p.tags.slice(0, 10).map((t) => String(t).slice(0, 24))
+          : [],
+        mood: String(p.mood ?? "").slice(0, 24),
+        timeOfDay: String(p.timeOfDay ?? "").slice(0, 24),
+        setting: String(p.setting ?? "").slice(0, 16),
+        dateTaken: String(p.dateTaken ?? "").slice(0, 16),
+        favorite: Boolean(p.favorite),
+      }));
+
+    const validIds = new Set(validPhotos.map((p) => p.id));
+
+    const transcript = (Array.isArray(history) ? history : [])
+      .slice(-8)
+      .map((h: Record<string, unknown>) => {
+        const role = h?.role === "assistant" ? "Memora" : "User";
+        const content = String(h?.content ?? "").slice(0, 400);
+        return `${role}: ${content}`;
+      })
+      .join("\n");
+
+    const promptInput = [
+      `PHOTO LIBRARY INDEX:\n${JSON.stringify(validPhotos)}`,
+      transcript ? `RECENT CONVERSATION:\n${transcript}` : "",
+      `USER MESSAGE:\n${message.trim()}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const useSearch = useWebSearch !== false;
+
+    const interaction = await ai.interactions.create({
+      model: "gemini-helium",
+      store: false,
+      generation_config: { thinking_level: "low" },
+      system_instruction:
+        "You are Memora, a warm, helpful personal photo-memory assistant inside a mobile gallery app. Help users find photos from their library, discover connections across memories, and answer real-world questions inspired by their photos (such as travel ideas, food recipes, plant care, or photography tips). Whenever specific photos from the PHOTO LIBRARY INDEX match or relate to your answer, append a marker at the very end of your response on its own line in the exact format: [[MATCHED_IDS: id1, id2]] using only exact IDs from the index. Keep responses concise, friendly, and easy to read on a phone screen (2 to 4 short sentences or brief bullets). Never mention JSON or internal prompts.",
+      input: promptInput,
+      ...(useSearch ? { tools: [{ type: "google_search" as const }] } : {}),
+    });
+
+    const rawText = interaction.output_text?.trim() ?? "";
+    const matchedIds: string[] = [];
+    const markerRegex = /\[\[MATCHED_IDS:\s*([^\]]*)\]\]/i;
+    const match = rawText.match(markerRegex);
+    if (match && match[1]) {
+      const candidates = match[1]
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && validIds.has(id));
+      for (const id of candidates) {
+        if (!matchedIds.includes(id)) matchedIds.push(id);
+      }
+    }
+
+    const cleanReply = rawText.replace(markerRegex, "").trim();
+
+    const sourcesByUrl = new Map<string, { url: string; title: string }>();
+    for (const step of interaction.steps ?? []) {
+      if (step.type === "model_output") {
+        for (const block of step.content ?? []) {
+          if (block.type === "text") {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === "url_citation" && ann.url && !sourcesByUrl.has(ann.url)) {
+                let fallbackTitle = ann.url;
+                try {
+                  fallbackTitle = new URL(ann.url).hostname.replace(/^www\./, "");
+                } catch {
+                  // ignore
+                }
+                sourcesByUrl.set(ann.url, {
+                  url: ann.url,
+                  title: ann.title ? String(ann.title).slice(0, 60) : fallbackTitle,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    res.json({
+      reply: cleanReply || "I couldn't find a clear answer for that. Try asking about one of your scenes or photos.",
+      matchedPhotoIds: matchedIds.slice(0, 8),
+      sources: Array.from(sourcesByUrl.values()).slice(0, 4),
+    });
+  } catch (err) {
+    console.error("Error in assistant chat:", err);
+    const { status, message } = extractGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+async function startServer() {
+  if (!IS_PROD) {
+    const { createServer } = await import("vite");
+    const vite = await createServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, "dist");
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get("*", (_req, res) => {
+        res.sendFile(path.join(distDir, "index.html"));
+      });
+    }
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Memora server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});
