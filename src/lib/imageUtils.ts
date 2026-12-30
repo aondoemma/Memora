@@ -111,16 +111,24 @@ export async function imageSrcToAnalysisBase64(src: string): Promise<{
 }
 
 export async function createCloudPreviewPair(
-  src: string
+  src: string,
+  qualityMode: "standard" | "compact" = "standard"
 ): Promise<{ dataUrl: string; thumbDataUrl: string } | null> {
   try {
     const img = await loadImageElement(src);
-    const displaySteps: Array<[number, number]> = [
-      [960, 0.72],
-      [800, 0.65],
-      [640, 0.58],
-      [480, 0.52],
-    ];
+    const displaySteps: Array<[number, number]> =
+      qualityMode === "compact"
+        ? [
+            [640, 0.58],
+            [512, 0.52],
+            [420, 0.48],
+          ]
+        : [
+            [960, 0.72],
+            [800, 0.65],
+            [640, 0.58],
+            [480, 0.52],
+          ];
     let dataUrl = "";
     for (const [maxDim, quality] of displaySteps) {
       const candidate = renderResized(img, maxDim, quality);

@@ -113,6 +113,7 @@ export interface CloudPhotoDoc {
 }
 
 export async function ensureUserProfile(user: User): Promise<void> {
+  if (!user.emailVerified) return;
   const uid = safeId(user.uid);
   const path = `users/${uid}`;
   const ref = doc(db, "users", uid);
@@ -267,7 +268,8 @@ function buildPhotoCreatePayload(
 
 export async function createCloudPhotoWithBlob(
   uid: string,
-  photo: PhotoRecord
+  photo: PhotoRecord,
+  qualityMode: "standard" | "compact" = "standard"
 ): Promise<boolean> {
   const safeUid = safeId(uid);
   const pid = safeId(photo.id);
@@ -278,7 +280,7 @@ export async function createCloudPhotoWithBlob(
   let previewPair: { dataUrl: string; thumbDataUrl: string } | null = null;
 
   if (!isRemoteOrStaticUrl(photo.src) && photo.src.startsWith("data:")) {
-    previewPair = await createCloudPreviewPair(photo.src);
+    previewPair = await createCloudPreviewPair(photo.src, qualityMode);
     hasBlob = previewPair !== null;
   }
 
@@ -441,8 +443,12 @@ export async function syncLocalLibraryToCloud(
   user: User,
   localPhotos: PhotoRecord[],
   localAlbums: AlbumRecord[],
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  qualityMode: "standard" | "compact" = "standard"
 ): Promise<{ uploadedPhotos: number; uploadedAlbums: number }> {
+  if (!user.emailVerified) {
+    throw new Error("Please verify your email address before syncing to the cloud.");
+  }
   await ensureUserProfile(user);
   const existingCloud = await fetchCloudLibrary(user.uid);
   const cloudPhotoIds = new Set(existingCloud.photos.map((p) => p.id));
@@ -462,7 +468,7 @@ export async function syncLocalLibraryToCloud(
   for (let i = 0; i < pendingPhotos.length; i += 1) {
     const photo = pendingPhotos[i];
     onProgress?.(`Syncing photo ${i + 1} of ${pendingPhotos.length}...`);
-    await createCloudPhotoWithBlob(user.uid, photo);
+    await createCloudPhotoWithBlob(user.uid, photo, qualityMode);
     uploadedPhotos += 1;
   }
 

@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -23,12 +25,186 @@
     overscroll-behavior-y: none;
   }
 
+  html.dark {
+    color-scheme: dark;
+    --color-canvas: #0B0D12;
+    --color-surface: #14171F;
+    --color-ink: #F4F4F6;
+    --color-ink-muted: #9BA0AE;
+    --color-hairline: #272B38;
+  }
+
   h1,
   h2,
   h3,
   h4 {
     font-family: var(--font-display);
   }
+}
+
+/* Global dark theme token mapping for consistent light/dark polish across all views */
+html.dark body {
+  background-color: #0B0D12;
+  color: #F4F4F6;
+}
+
+html.dark .bg-\[\#F7F7F8\] {
+  background-color: #0B0D12;
+}
+
+html.dark .bg-white {
+  background-color: #14171F;
+}
+
+html.dark .bg-white\/95 {
+  background-color: rgba(20, 23, 31, 0.95);
+}
+
+html.dark .bg-white\/90 {
+  background-color: rgba(20, 23, 31, 0.9);
+}
+
+html.dark .bg-zinc-50,
+html.dark .bg-zinc-50\/80 {
+  background-color: #1A1E28;
+}
+
+html.dark .bg-zinc-100 {
+  background-color: #1F2430;
+}
+
+html.dark .bg-zinc-200\/70,
+html.dark .bg-zinc-200\/80 {
+  background-color: rgba(42, 48, 62, 0.8);
+}
+
+html.dark .bg-blue-50,
+html.dark .bg-blue-50\/70 {
+  background-color: rgba(37, 99, 235, 0.14);
+}
+
+html.dark .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.14);
+}
+
+html.dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+
+html.dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+
+html.dark .text-zinc-900 {
+  color: #F4F4F6;
+}
+
+html.dark .text-zinc-800 {
+  color: #E2E4EB;
+}
+
+html.dark .text-zinc-700 {
+  color: #C9CDD8;
+}
+
+html.dark .text-zinc-600 {
+  color: #A6ACBC;
+}
+
+html.dark .text-zinc-500 {
+  color: #8E95A7;
+}
+
+html.dark .text-zinc-400 {
+  color: #70778A;
+}
+
+html.dark .text-blue-700 {
+  color: #93C5FD;
+}
+
+html.dark .text-blue-600 {
+  color: #60A5FA;
+}
+
+html.dark .text-red-700 {
+  color: #FCA5A5;
+}
+
+html.dark .text-amber-700,
+html.dark .text-amber-800 {
+  color: #FCD34D;
+}
+
+html.dark .border-zinc-200,
+html.dark .border-zinc-200\/80,
+html.dark .border-zinc-200\/90 {
+  border-color: #272B38;
+}
+
+html.dark .border-zinc-300 {
+  border-color: #343A4B;
+}
+
+html.dark .border-blue-200,
+html.dark .border-blue-200\/70 {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+html.dark .border-red-200 {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+html.dark .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+html.dark .divide-zinc-200 > :not(:first-child),
+html.dark .divide-zinc-200\/80 > :not(:first-child) {
+  border-color: #272B38;
+}
+
+html.dark .hover\:bg-zinc-50:hover {
+  background-color: #1D222D;
+}
+
+html.dark .hover\:bg-zinc-100:hover {
+  background-color: #232836;
+}
+
+html.dark .hover\:bg-zinc-200:hover {
+  background-color: #2A3041;
+}
+
+html.dark .hover\:text-zinc-900:hover {
+  color: #FFFFFF;
+}
+
+html.dark .placeholder\:text-zinc-400::placeholder {
+  color: #6E7587;
+}
+
+html.dark input,
+html.dark textarea,
+html.dark select {
+  color: #F4F4F6;
+}
+
+html.dark .focus\:bg-white:focus {
+  background-color: #1A1E28;
+}
+
+html.dark .shadow-xs,
+html.dark .shadow-sm {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+html.dark .bg-zinc-900 {
+  background-color: #2563EB;
+}
+
+html.dark .hover\:bg-zinc-800:hover {
+  background-color: #1D4ED8;
 }
 
 .tabular-nums {

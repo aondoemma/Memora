@@ -13,6 +13,7 @@ import type { PhotoRecord } from "../types";
 
 interface UploadSheetProps {
   open: boolean;
+  autoIndex?: boolean;
   onClose: () => void;
   onPhotoAdded: (photo: PhotoRecord) => void;
   onPhotoUpdated?: (photo: PhotoRecord) => void;
@@ -28,6 +29,7 @@ interface UploadItem {
 
 export function UploadSheet({
   open,
+  autoIndex = true,
   onClose,
   onPhotoAdded,
   onPhotoUpdated,
@@ -76,6 +78,15 @@ export function UploadSheet({
 
       // Add immediately so the photo appears in the library without waiting for AI tagging
       onPhotoAdded(baseRecord);
+
+      if (!autoIndex) {
+        updateItem(id, {
+          preview: processed.thumbDataUrl,
+          status: "done",
+          detail: "Saved (auto-tag disabled in Settings)",
+        });
+        return;
+      }
 
       updateItem(id, {
         preview: processed.thumbDataUrl,

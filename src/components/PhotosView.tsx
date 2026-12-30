@@ -11,6 +11,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { AlbumRecord, PhotoRecord } from "../types";
+import { useSettings } from "../contexts/SettingsContext";
 import { formatMonthHeading } from "../lib/imageUtils";
 import { PhotoTile } from "./PhotoTile";
 
@@ -43,8 +44,16 @@ export function PhotosView({
   onRestoreSamples,
   onCreateAlbumAndAdd,
 }: PhotosViewProps) {
+  const { settings } = useSettings();
   const [filter, setFilter] = useState<LibraryFilter>("all");
-  const [compact, setCompact] = useState(false);
+  const [compactOverride, setCompactOverride] = useState<boolean | null>(null);
+  const compact = compactOverride ?? settings.defaultGridDensity === "compact";
+  const setCompact = (updater: (v: boolean) => boolean) => {
+    setCompactOverride((prev) => {
+      const current = prev ?? settings.defaultGridDensity === "compact";
+      return updater(current);
+    });
+  };
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showAlbumMenu, setShowAlbumMenu] = useState(false);
@@ -68,10 +77,13 @@ export function PhotosView({
   }, [photos, filter]);
 
   const grouped = useMemo(() => {
-    const map = new Map<string, PhotoRecord[]>();
     const sorted = [...filteredPhotos].sort((a, b) =>
       b.dateTaken.localeCompare(a.dateTaken) || b.uploadedAt - a.uploadedAt
     );
+    if (!settings.showDateHeaders) {
+      return [["All Photos", sorted] as [string, PhotoRecord[]]];
+    }
+    const map = new Map<string, PhotoRecord[]>();
     for (const photo of sorted) {
       const heading = formatMonthHeading(photo.dateTaken);
       const list = map.get(heading) ?? [];
@@ -79,7 +91,7 @@ export function PhotosView({
       map.set(heading, list);
     }
     return Array.from(map.entries());
-  }, [filteredPhotos]);
+  }, [filteredPhotos, settings.showDateHeaders]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -367,14 +379,16 @@ export function PhotosView({
         <div className="space-y-8">
           {grouped.map(([heading, items]) => (
             <div key={heading} className="space-y-3">
-              <div className="flex items-baseline justify-between border-b border-zinc-200/80 pb-2">
-                <h2 className="text-base font-semibold tracking-tight text-zinc-900">
-                  {heading}
-                </h2>
-                <span className="text-xs text-zinc-500 tabular-nums">
-                  {items.length} {items.length === 1 ? "photo" : "photos"}
-                </span>
-              </div>
+              {settings.showDateHeaders && (
+                <div className="flex items-baseline justify-between border-b border-zinc-200/80 pb-2">
+                  <h2 className="text-base font-semibold tracking-tight text-zinc-900">
+                    {heading}
+                  </h2>
+                  <span className="text-xs text-zinc-500 tabular-nums">
+                    {items.length} {items.length === 1 ? "photo" : "photos"}
+                  </span>
+                </div>
+              )}
 
               <div
                 className={
