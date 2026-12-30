@@ -101,7 +101,7 @@ export function AuthGateScreen() {
   return (
     <div className="min-h-screen bg-[#F7F7F8] text-zinc-900 flex flex-col">
       {/* Minimal top strip with logo + theme toggle */}
-      <header className="flex items-center justify-between px-5 py-4 lg:px-10">
+      <header className="flex items-center justify-between px-5 pb-4 pt-[max(env(safe-area-inset-top,0px),16px)] lg:px-10">
         <BrandLogo size={28} withWordmark />
         <button
           type="button"

@@ -19,7 +19,7 @@ export default defineConfig(() => {
           short_name: 'Memora',
           description:
             'Smart mobile photo library with AI scene tagging, smart album generation, voice memory search, and a 3D gallery.',
-          theme_color: '#2563EB',
+          theme_color: '#FFFFFF',
           background_color: '#F7F7F8',
           display: 'standalone',
           orientation: 'portrait-primary',

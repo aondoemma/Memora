@@ -73,9 +73,20 @@ html.dark .bg-zinc-100 {
   background-color: #1F2430;
 }
 
+html.dark .bg-zinc-200 {
+  background-color: #222735;
+}
+
 html.dark .bg-zinc-200\/70,
 html.dark .bg-zinc-200\/80 {
-  background-color: rgba(42, 48, 62, 0.8);
+  background-color: #181C26;
+}
+
+html.dark .bg-zinc-100 .bg-white,
+html.dark .bg-zinc-200\/70 .bg-white {
+  background-color: #323B50;
+  color: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 html.dark .bg-blue-50,
@@ -209,6 +220,10 @@ html.dark .hover\:bg-zinc-800:hover {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 .pb-safe {

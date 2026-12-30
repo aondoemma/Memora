@@ -679,7 +679,7 @@ export default function App() {
                 >
                   {label}
                   {active && (
-                    <span className="absolute inset-x-0 -bottom-[19px] h-[2px] bg-blue-600" />
+                    <span className="absolute inset-x-0 -bottom-[19px] h-[2px] bg-current" />
                   )}
                 </button>
               );
@@ -712,7 +712,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-[#111114] px-4 text-sm font-medium text-white hover:bg-[#27272A] dark:bg-[#F4F4F6] dark:text-[#0B0D12] dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="h-4 w-4" />
               Add Photos
@@ -721,45 +721,47 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Top Bar (52px) */}
-      <header className="md:hidden sticky top-0 z-30 h-[52px] border-b border-zinc-200/80 bg-white/90 backdrop-blur-md px-4 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setActiveTab("photos")}
-          className="whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <BrandLogo size={26} withWordmark />
-        </button>
-
-        <div className="flex items-center gap-2 shrink-0">
+      {/* Mobile Top Bar with safe-area breathing room */}
+      <header className="md:hidden sticky top-0 z-30 border-b border-zinc-200/80 bg-white/95 backdrop-blur-md pt-[max(env(safe-area-inset-top,0px),12px)]">
+        <div className="flex h-[56px] items-center justify-between gap-2 px-4">
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Settings and account"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+            onClick={() => setActiveTab("photos")}
+            className="whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {user.photoURL && !avatarFailed ? (
-              <img
-                src={user.photoURL}
-                alt=""
-                referrerPolicy="no-referrer"
-                onError={() => setAvatarFailed(true)}
-                className="h-6 w-6 rounded-full object-cover"
-              />
-            ) : (
-              <Settings className="h-4.5 w-4.5 text-zinc-600" />
-            )}
+            <BrandLogo size={26} withWordmark />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setUploadOpen(true)}
-            aria-label="Add photos"
-            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Add
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Settings and account"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+            >
+              {user.photoURL && !avatarFailed ? (
+                <img
+                  src={user.photoURL}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="h-6 w-6 rounded-full object-cover"
+                />
+              ) : (
+                <Settings className="h-4.5 w-4.5 text-zinc-600" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setUploadOpen(true)}
+              aria-label="Add photos"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#111114] px-3 text-xs font-medium text-white hover:bg-[#27272A] dark:bg-[#F4F4F6] dark:text-[#0B0D12] dark:hover:bg-white cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Add
+            </button>
+          </div>
         </div>
       </header>
 
@@ -856,10 +858,13 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                  active ? "text-blue-600" : "text-zinc-500"
+                className={`relative flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  active ? "text-zinc-900" : "text-zinc-500 hover:text-zinc-800"
                 }`}
               >
+                {active && (
+                  <span className="absolute top-0 h-[2px] w-7 rounded-full bg-current" />
+                )}
                 <Icon className="h-[20px] w-[20px]" strokeWidth={active ? 2.25 : 1.75} />
                 <span className="text-[10.5px] font-medium tracking-tight">{label}</span>
               </button>

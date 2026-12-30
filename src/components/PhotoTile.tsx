@@ -27,6 +27,10 @@ export function PhotoTile({
 }: PhotoTileProps) {
   const [imgError, setImgError] = useState(false);
 
+  const isTallScreenshot =
+    (photo.width > 0 && photo.height > 0 && photo.height / photo.width >= 1.5) ||
+    /\bscreenshot\b/i.test(photo.title);
+
   const handleClick = () => {
     if (selectMode && onToggleSelect) {
       onToggleSelect(photo.id);
@@ -48,21 +52,44 @@ export function PhotoTile({
           }
         }}
         aria-label={selectMode ? `Select ${photo.title}` : `Open ${photo.title}`}
-        className={`relative w-full overflow-hidden rounded-xl bg-zinc-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-transform duration-150 ease-out active:scale-[0.985] ${aspectClass} ${
-          selected ? "ring-2 ring-blue-600 ring-offset-2 ring-offset-[#F7F7F8]" : ""
+        className={`relative w-full overflow-hidden rounded-xl cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-zinc-100 transition-transform duration-150 ease-out active:scale-[0.985] ${aspectClass} ${
+          isTallScreenshot
+            ? "bg-[#F1F2F4] dark:bg-[#171B24] border border-zinc-200/80 dark:border-[#272B38]"
+            : "bg-zinc-200"
+        } ${
+          selected ? "ring-2 ring-blue-600 ring-offset-2 ring-offset-[#F7F7F8] dark:ring-offset-[#0B0D12]" : ""
         }`}
       >
         {!imgError ? (
-          <img
-            src={photo.thumbSrc || photo.src}
-            alt={photo.sceneDescription || photo.title}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
-            className={`h-full w-full object-cover transition-transform duration-200 ease-out ${
-              selected ? "scale-[0.94]" : "group-hover:scale-[1.03]"
-            }`}
-          />
+          isTallScreenshot ? (
+            <div
+              className={`flex h-full w-full items-center justify-center ${
+                compact ? "p-1.5" : "px-2.5 pt-2.5 pb-11 sm:pb-2.5 sm:group-hover:pb-11 transition-all duration-150"
+              }`}
+            >
+              <img
+                src={photo.thumbSrc || photo.src}
+                alt={photo.sceneDescription || photo.title}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setImgError(true)}
+                className={`max-h-full max-w-full rounded-[4px] object-contain shadow-sm ring-1 ring-black/10 dark:ring-white/10 transition-transform duration-200 ease-out ${
+                  selected ? "scale-[0.94]" : "group-hover:scale-[1.03]"
+                }`}
+              />
+            </div>
+          ) : (
+            <img
+              src={photo.thumbSrc || photo.src}
+              alt={photo.sceneDescription || photo.title}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
+              className={`h-full w-full object-cover transition-transform duration-200 ease-out ${
+                selected ? "scale-[0.94]" : "group-hover:scale-[1.03]"
+              }`}
+            />
+          )
         ) : (
           <div
             className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center text-white"
@@ -76,11 +103,25 @@ export function PhotoTile({
         )}
 
         {!compact && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-3 pb-2.5 pt-8 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-150">
-            <p className="truncate text-[13px] font-medium text-white leading-snug">
+          <div
+            className={`pointer-events-none absolute inset-x-0 bottom-0 px-3 pb-2.5 transition-opacity duration-150 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 ${
+              isTallScreenshot
+                ? "bg-white/95 dark:bg-[#14171F]/95 border-t border-zinc-200/70 dark:border-[#272B38] pt-2"
+                : "bg-gradient-to-t from-black/75 via-black/30 to-transparent pt-8"
+            }`}
+          >
+            <p
+              className={`truncate text-[13px] font-medium leading-snug ${
+                isTallScreenshot ? "text-zinc-900" : "text-white"
+              }`}
+            >
               {photo.title}
             </p>
-            <p className="truncate text-[11px] text-white/80 leading-snug">
+            <p
+              className={`truncate text-[11px] leading-snug ${
+                isTallScreenshot ? "text-zinc-500" : "text-white/80"
+              }`}
+            >
               {photo.sceneCategory}
               <span aria-hidden="true"> · </span>
               {photo.timeOfDay}
