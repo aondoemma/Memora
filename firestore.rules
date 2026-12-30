@@ -1,0 +1,278 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidSceneCategory(cat) {
+      return cat is string && cat in [
+        'Coast & Beach',
+        'Mountains & Nature',
+        'Food & Dining',
+        'City & Streets',
+        'Indoors & Home',
+        'Portraits & People',
+        'Pets & Animals',
+        'Night & Lights',
+        'Architecture',
+        'Travel & Transit',
+        'Everyday'
+      ];
+    }
+
+    function isValidTimeOfDay(tod) {
+      return tod is string && tod in [
+        'morning',
+        'midday',
+        'golden hour',
+        'evening',
+        'night',
+        'indoor'
+      ];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudPhoto(data, userId, photoId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'hasBlob', 'mimeType', 'width', 'height',
+          'fileSize', 'sceneCategory', 'sceneDescription', 'tags', 'mood',
+          'timeOfDay', 'setting', 'dominantColor', 'favorite', 'albumIds',
+          'dateTaken', 'uploadedAt', 'isSample', 'analyzed', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'imageUrl', 'hasBlob', 'mimeType', 'width', 'height',
+          'fileSize', 'sceneCategory', 'sceneDescription', 'tags', 'mood',
+          'timeOfDay', 'setting', 'dominantColor', 'favorite', 'albumIds',
+          'dateTaken', 'uploadedAt', 'isSample', 'analyzed', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == photoId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 512))
+        && data.hasBlob is bool
+        && data.mimeType is string
+        && data.mimeType.size() >= 1
+        && data.mimeType.size() <= 64
+        && data.width is number
+        && data.width >= 0
+        && data.width <= 30000
+        && data.height is number
+        && data.height >= 0
+        && data.height <= 30000
+        && data.fileSize is number
+        && data.fileSize >= 0
+        && data.fileSize <= 200000000
+        && isValidSceneCategory(data.sceneCategory)
+        && data.sceneDescription is string
+        && data.sceneDescription.size() <= 800
+        && data.tags is list
+        && data.tags.size() <= 15
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 60))
+        && data.mood is string
+        && data.mood.size() <= 60
+        && isValidTimeOfDay(data.timeOfDay)
+        && data.setting is string
+        && data.setting in ['outdoor', 'indoor']
+        && data.dominantColor is string
+        && data.dominantColor.size() <= 16
+        && data.dominantColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.favorite is bool
+        && data.albumIds is list
+        && data.albumIds.size() <= 30
+        && (data.albumIds.size() == 0 || (data.albumIds[0] is string && data.albumIds[0].size() <= 128))
+        && data.dateTaken is string
+        && data.dateTaken.size() == 10
+        && data.dateTaken.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.uploadedAt is number
+        && data.uploadedAt >= 0
+        && data.isSample is bool
+        && data.analyzed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhotoBlob(data, userId, photoId) {
+      return data.keys().hasAll(['id', 'ownerId', 'dataUrl', 'thumbDataUrl', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'dataUrl', 'thumbDataUrl', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == photoId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.dataUrl is string
+        && data.dataUrl.size() > 24
+        && data.dataUrl.size() <= 250000
+        && data.dataUrl[0:23] == 'data:image/jpeg;base64,'
+        && data.thumbDataUrl is string
+        && data.thumbDataUrl.size() > 24
+        && data.thumbDataUrl.size() <= 90000
+        && data.thumbDataUrl[0:23] == 'data:image/jpeg;base64,'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCloudAlbum(data, userId, albumId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'description', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'description', 'coverPhotoId', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == albumId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.description is string
+        && data.description.size() <= 300
+        && (!('coverPhotoId' in data) || (data.coverPhotoId is string && data.coverPhotoId.size() <= 128))
+        && data.createdAtMs is number
+        && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Users (PII strictly owner-only; no list)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+
+      // Synced photo metadata & scene index
+      match /photos/{photoId} {
+        allow get: if isValidId(userId) && isValidId(photoId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(photoId)
+          && isValidCloudPhoto(incoming(), userId, photoId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(photoId)
+          && isValidCloudPhoto(incoming(), userId, photoId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['albumIds', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'sceneCategory', 'sceneDescription', 'tags', 'mood',
+              'timeOfDay', 'setting', 'dominantColor', 'analyzed', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['hasBlob', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(photoId) && isVerifiedOwner(userId);
+      }
+
+      // Immutable compact JPEG backups for cross-device viewing
+      match /photoBlobs/{photoId} {
+        allow get: if isValidId(userId) && isValidId(photoId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(photoId)
+          && isValidPhotoBlob(incoming(), userId, photoId)
+          && incoming().createdAt == request.time
+          && hasParentUser(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(photoId) && isVerifiedOwner(userId);
+      }
+
+      // Synced albums
+      match /albums/{albumId} {
+        allow get: if isValidId(userId) && isValidId(albumId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(albumId)
+          && isValidCloudAlbum(incoming(), userId, albumId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(albumId)
+          && isValidCloudAlbum(incoming(), userId, albumId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'coverPhotoId', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(albumId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

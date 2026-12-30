@@ -1,0 +1,470 @@
+import type { User } from "firebase/auth";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import { ALL_SCENE_CATEGORIES } from "../types";
+import type { AlbumRecord, PhotoRecord, SceneCategory, SettingType, TimeOfDay } from "../types";
+import { db, handleFirestoreError, OperationType } from "./firebase";
+import { createCloudPreviewPair } from "./imageUtils";
+
+const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_TIME_OF_DAY: TimeOfDay[] = [
+  "morning",
+  "midday",
+  "golden hour",
+  "evening",
+  "night",
+  "indoor",
+];
+const VALID_SETTINGS: SettingType[] = ["outdoor", "indoor"];
+
+function clampString(val: string | undefined, max: number, fallback = ""): string {
+  const cleaned = (val ?? fallback).trim();
+  return cleaned.slice(0, max);
+}
+
+function safeId(id: string): string {
+  const cleaned = id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  return VALID_ID_RE.test(cleaned) ? cleaned : `id-${Date.now()}`;
+}
+
+function normalizeCategory(cat: string): SceneCategory {
+  return (ALL_SCENE_CATEGORIES as string[]).includes(cat)
+    ? (cat as SceneCategory)
+    : "Everyday";
+}
+
+function normalizeTimeOfDay(tod: string): TimeOfDay {
+  return (VALID_TIME_OF_DAY as string[]).includes(tod) ? (tod as TimeOfDay) : "midday";
+}
+
+function normalizeSetting(setting: string): SettingType {
+  return (VALID_SETTINGS as string[]).includes(setting) ? (setting as SettingType) : "outdoor";
+}
+
+function normalizeColor(hex: string | undefined): string {
+  const val = (hex ?? "").trim();
+  return HEX_COLOR_RE.test(val) ? val : "#64748B";
+}
+
+function normalizeDate(dateStr: string | undefined): string {
+  const val = (dateStr ?? "").slice(0, 10);
+  return DATE_RE.test(val) ? val : new Date().toISOString().slice(0, 10);
+}
+
+function sanitizeTags(tags: string[] | undefined): string[] {
+  if (!Array.isArray(tags)) return [];
+  return tags
+    .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    .map((t) => t.trim().slice(0, 60))
+    .slice(0, 15);
+}
+
+function sanitizeAlbumIds(ids: string[] | undefined): string[] {
+  if (!Array.isArray(ids)) return [];
+  return Array.from(
+    new Set(
+      ids
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim().slice(0, 128))
+    )
+  ).slice(0, 30);
+}
+
+function isRemoteOrStaticUrl(src: string): boolean {
+  return src.startsWith("/") || src.startsWith("https://") || src.startsWith("http://");
+}
+
+export interface CloudPhotoDoc {
+  id: string;
+  ownerId: string;
+  title: string;
+  imageUrl?: string;
+  hasBlob: boolean;
+  mimeType: string;
+  width: number;
+  height: number;
+  fileSize: number;
+  sceneCategory: SceneCategory;
+  sceneDescription: string;
+  tags: string[];
+  mood: string;
+  timeOfDay: TimeOfDay;
+  setting: SettingType;
+  dominantColor: string;
+  favorite: boolean;
+  albumIds: string[];
+  dateTaken: string;
+  uploadedAt: number;
+  isSample: boolean;
+  analyzed: boolean;
+}
+
+export async function ensureUserProfile(user: User): Promise<void> {
+  const uid = safeId(user.uid);
+  const path = `users/${uid}`;
+  const ref = doc(db, "users", uid);
+  const displayName = clampString(user.displayName ?? user.email?.split("@")[0], 100, "Memora User");
+  const email = clampString(user.email ?? "", 254);
+  const photoURL = clampString(user.photoURL ?? "", 1024);
+
+  if (!email) return;
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const payload: Record<string, unknown> = {
+        uid,
+        displayName,
+        email,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (photoURL) payload.photoURL = photoURL;
+      await setDoc(ref, payload);
+      return;
+    }
+
+    const data = snap.data();
+    const needsUpdate =
+      data.displayName !== displayName ||
+      data.email !== email ||
+      (photoURL && data.photoURL !== photoURL);
+
+    if (needsUpdate) {
+      const patch: Record<string, unknown> = {
+        displayName,
+        email,
+        updatedAt: serverTimestamp(),
+      };
+      if (photoURL) patch.photoURL = photoURL;
+      await updateDoc(ref, patch);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchCloudLibrary(uid: string): Promise<{
+  photos: CloudPhotoDoc[];
+  albums: AlbumRecord[];
+}> {
+  const safeUid = safeId(uid);
+  const photosPath = `users/${safeUid}/photos`;
+  const albumsPath = `users/${safeUid}/albums`;
+
+  let photos: CloudPhotoDoc[] = [];
+  let albums: AlbumRecord[] = [];
+
+  try {
+    const q = query(
+      collection(db, "users", safeUid, "photos"),
+      where("ownerId", "==", safeUid),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    photos = snap.docs.map((d) => d.data() as CloudPhotoDoc);
+    photos.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, photosPath);
+  }
+
+  try {
+    const q = query(
+      collection(db, "users", safeUid, "albums"),
+      where("ownerId", "==", safeUid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    albums = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id),
+        name: String(data.name ?? "Album"),
+        description: String(data.description ?? ""),
+        coverPhotoId: typeof data.coverPhotoId === "string" ? data.coverPhotoId : undefined,
+        createdAt: typeof data.createdAtMs === "number" ? data.createdAtMs : Date.now(),
+      };
+    });
+    albums.sort((a, b) => b.createdAt - a.createdAt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, albumsPath);
+  }
+
+  return { photos, albums };
+}
+
+export async function fetchPhotoBlob(
+  uid: string,
+  photoId: string
+): Promise<{ dataUrl: string; thumbDataUrl: string } | null> {
+  const safeUid = safeId(uid);
+  const pid = safeId(photoId);
+  const path = `users/${safeUid}/photoBlobs/${pid}`;
+  try {
+    const snap = await getDoc(doc(db, "users", safeUid, "photoBlobs", pid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (typeof data.dataUrl === "string" && typeof data.thumbDataUrl === "string") {
+      return { dataUrl: data.dataUrl, thumbDataUrl: data.thumbDataUrl };
+    }
+    return null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+function buildPhotoCreatePayload(
+  uid: string,
+  photo: PhotoRecord,
+  hasBlob: boolean
+): Record<string, unknown> {
+  const pid = safeId(photo.id);
+  const payload: Record<string, unknown> = {
+    id: pid,
+    ownerId: uid,
+    title: clampString(photo.title, 120, "Untitled Photo"),
+    hasBlob,
+    mimeType: clampString(photo.mimeType, 64, "image/jpeg"),
+    width: Math.max(0, Math.min(30000, Math.round(photo.width || 0))),
+    height: Math.max(0, Math.min(30000, Math.round(photo.height || 0))),
+    fileSize: Math.max(0, Math.min(200000000, Math.round(photo.fileSize || 0))),
+    sceneCategory: normalizeCategory(photo.sceneCategory),
+    sceneDescription: clampString(photo.sceneDescription, 800, ""),
+    tags: sanitizeTags(photo.tags),
+    mood: clampString(photo.mood, 60, "calm"),
+    timeOfDay: normalizeTimeOfDay(photo.timeOfDay),
+    setting: normalizeSetting(photo.setting),
+    dominantColor: normalizeColor(photo.dominantColor),
+    favorite: Boolean(photo.favorite),
+    albumIds: sanitizeAlbumIds(photo.albumIds),
+    dateTaken: normalizeDate(photo.dateTaken),
+    uploadedAt: Math.max(0, Math.round(photo.uploadedAt || Date.now())),
+    isSample: Boolean(photo.isSample),
+    analyzed: Boolean(photo.analyzed),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (isRemoteOrStaticUrl(photo.src)) {
+    payload.imageUrl = clampString(photo.src, 512);
+  }
+
+  return payload;
+}
+
+export async function createCloudPhotoWithBlob(
+  uid: string,
+  photo: PhotoRecord
+): Promise<boolean> {
+  const safeUid = safeId(uid);
+  const pid = safeId(photo.id);
+  const photoPath = `users/${safeUid}/photos/${pid}`;
+  const blobPath = `users/${safeUid}/photoBlobs/${pid}`;
+
+  let hasBlob = false;
+  let previewPair: { dataUrl: string; thumbDataUrl: string } | null = null;
+
+  if (!isRemoteOrStaticUrl(photo.src) && photo.src.startsWith("data:")) {
+    previewPair = await createCloudPreviewPair(photo.src);
+    hasBlob = previewPair !== null;
+  }
+
+  try {
+    const payload = buildPhotoCreatePayload(safeUid, photo, hasBlob);
+    await setDoc(doc(db, "users", safeUid, "photos", pid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, photoPath);
+  }
+
+  if (previewPair) {
+    try {
+      await setDoc(doc(db, "users", safeUid, "photoBlobs", pid), {
+        id: pid,
+        ownerId: safeUid,
+        dataUrl: previewPair.dataUrl,
+        thumbDataUrl: previewPair.thumbDataUrl,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, blobPath);
+    }
+  }
+
+  return hasBlob;
+}
+
+export async function updateCloudPhotoFavorite(
+  uid: string,
+  photoId: string,
+  favorite: boolean
+): Promise<void> {
+  const safeUid = safeId(uid);
+  const pid = safeId(photoId);
+  const path = `users/${safeUid}/photos/${pid}`;
+  try {
+    await updateDoc(doc(db, "users", safeUid, "photos", pid), {
+      favorite: Boolean(favorite),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCloudPhotoAlbums(
+  uid: string,
+  photoId: string,
+  albumIds: string[]
+): Promise<void> {
+  const safeUid = safeId(uid);
+  const pid = safeId(photoId);
+  const path = `users/${safeUid}/photos/${pid}`;
+  try {
+    await updateDoc(doc(db, "users", safeUid, "photos", pid), {
+      albumIds: sanitizeAlbumIds(albumIds),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCloudPhotoScene(
+  uid: string,
+  photo: PhotoRecord
+): Promise<void> {
+  const safeUid = safeId(uid);
+  const pid = safeId(photo.id);
+  const path = `users/${safeUid}/photos/${pid}`;
+  try {
+    await updateDoc(doc(db, "users", safeUid, "photos", pid), {
+      title: clampString(photo.title, 120, "Untitled Photo"),
+      sceneCategory: normalizeCategory(photo.sceneCategory),
+      sceneDescription: clampString(photo.sceneDescription, 800, ""),
+      tags: sanitizeTags(photo.tags),
+      mood: clampString(photo.mood, 60, "calm"),
+      timeOfDay: normalizeTimeOfDay(photo.timeOfDay),
+      setting: normalizeSetting(photo.setting),
+      dominantColor: normalizeColor(photo.dominantColor),
+      analyzed: Boolean(photo.analyzed),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudPhotos(uid: string, ids: string[]): Promise<void> {
+  const safeUid = safeId(uid);
+  for (const rawId of ids) {
+    const pid = safeId(rawId);
+    try {
+      await deleteDoc(doc(db, "users", safeUid, "photos", pid));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${safeUid}/photos/${pid}`);
+    }
+    try {
+      await deleteDoc(doc(db, "users", safeUid, "photoBlobs", pid));
+    } catch {
+      // ignore missing blob doc
+    }
+  }
+}
+
+export async function createCloudAlbum(uid: string, album: AlbumRecord): Promise<void> {
+  const safeUid = safeId(uid);
+  const aid = safeId(album.id);
+  const path = `users/${safeUid}/albums/${aid}`;
+  const payload: Record<string, unknown> = {
+    id: aid,
+    ownerId: safeUid,
+    name: clampString(album.name, 80, "Untitled Album"),
+    description: clampString(album.description, 300, ""),
+    createdAtMs: Math.max(0, Math.round(album.createdAt || Date.now())),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (album.coverPhotoId) {
+    payload.coverPhotoId = safeId(album.coverPhotoId);
+  }
+  try {
+    await setDoc(doc(db, "users", safeUid, "albums", aid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudAlbum(uid: string, album: AlbumRecord): Promise<void> {
+  const safeUid = safeId(uid);
+  const aid = safeId(album.id);
+  const path = `users/${safeUid}/albums/${aid}`;
+  const patch: Record<string, unknown> = {
+    name: clampString(album.name, 80, "Untitled Album"),
+    description: clampString(album.description, 300, ""),
+    updatedAt: serverTimestamp(),
+  };
+  if (album.coverPhotoId) {
+    patch.coverPhotoId = safeId(album.coverPhotoId);
+  }
+  try {
+    await updateDoc(doc(db, "users", safeUid, "albums", aid), patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudAlbum(uid: string, albumId: string): Promise<void> {
+  const safeUid = safeId(uid);
+  const aid = safeId(albumId);
+  const path = `users/${safeUid}/albums/${aid}`;
+  try {
+    await deleteDoc(doc(db, "users", safeUid, "albums", aid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function syncLocalLibraryToCloud(
+  user: User,
+  localPhotos: PhotoRecord[],
+  localAlbums: AlbumRecord[],
+  onProgress?: (msg: string) => void
+): Promise<{ uploadedPhotos: number; uploadedAlbums: number }> {
+  await ensureUserProfile(user);
+  const existingCloud = await fetchCloudLibrary(user.uid);
+  const cloudPhotoIds = new Set(existingCloud.photos.map((p) => p.id));
+  const cloudAlbumIds = new Set(existingCloud.albums.map((a) => a.id));
+
+  let uploadedAlbums = 0;
+  for (const album of localAlbums) {
+    const aid = safeId(album.id);
+    if (cloudAlbumIds.has(aid)) continue;
+    onProgress?.(`Backing up album "${album.name}"...`);
+    await createCloudAlbum(user.uid, album);
+    uploadedAlbums += 1;
+  }
+
+  let uploadedPhotos = 0;
+  const pendingPhotos = localPhotos.filter((p) => !cloudPhotoIds.has(safeId(p.id)));
+  for (let i = 0; i < pendingPhotos.length; i += 1) {
+    const photo = pendingPhotos[i];
+    onProgress?.(`Syncing photo ${i + 1} of ${pendingPhotos.length}...`);
+    await createCloudPhotoWithBlob(user.uid, photo);
+    uploadedPhotos += 1;
+  }
+
+  return { uploadedPhotos, uploadedAlbums };
+}

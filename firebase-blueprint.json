@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google account profile for a Memora user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified account email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional Google profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account record was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "CloudPhoto": {
+      "title": "CloudPhoto",
+      "description": "Compact synced photo metadata and scene search index.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique photo document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the photo owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Short display title."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional static or remote image path for sample photos."
+        },
+        "hasBlob": {
+          "type": "boolean",
+          "description": "Whether a compact image preview document exists in photoBlobs."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Image MIME type."
+        },
+        "width": {
+          "type": "number",
+          "description": "Original image width in pixels."
+        },
+        "height": {
+          "type": "number",
+          "description": "Original image height in pixels."
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "Original file size in bytes."
+        },
+        "sceneCategory": {
+          "type": "string",
+          "enum": [
+            "Coast & Beach",
+            "Mountains & Nature",
+            "Food & Dining",
+            "City & Streets",
+            "Indoors & Home",
+            "Portraits & People",
+            "Pets & Animals",
+            "Night & Lights",
+            "Architecture",
+            "Travel & Transit",
+            "Everyday"
+          ],
+          "description": "Primary scene category."
+        },
+        "sceneDescription": {
+          "type": "string",
+          "maxLength": 800,
+          "description": "Natural language description of the scene."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of up to 15 scene tags."
+        },
+        "mood": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Mood label for the scene."
+        },
+        "timeOfDay": {
+          "type": "string",
+          "enum": ["morning", "midday", "golden hour", "evening", "night", "indoor"],
+          "description": "Time of day classification."
+        },
+        "setting": {
+          "type": "string",
+          "enum": ["outdoor", "indoor"],
+          "description": "Indoor or outdoor setting."
+        },
+        "dominantColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "maxLength": 16,
+          "description": "Hex dominant color."
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "Whether the photo is favorited."
+        },
+        "albumIds": {
+          "type": "array",
+          "description": "Bounded list of up to 30 album IDs containing this photo."
+        },
+        "dateTaken": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 16,
+          "description": "ISO date string (YYYY-MM-DD)."
+        },
+        "uploadedAt": {
+          "type": "number",
+          "description": "Unix epoch ms when added."
+        },
+        "isSample": {
+          "type": "boolean",
+          "description": "Whether this photo is a bundled sample."
+        },
+        "analyzed": {
+          "type": "boolean",
+          "description": "Whether AI scene indexing completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of document creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "hasBlob",
+        "mimeType",
+        "width",
+        "height",
+        "fileSize",
+        "sceneCategory",
+        "sceneDescription",
+        "tags",
+        "mood",
+        "timeOfDay",
+        "setting",
+        "dominantColor",
+        "favorite",
+        "albumIds",
+        "dateTaken",
+        "uploadedAt",
+        "isSample",
+        "analyzed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhotoBlob": {
+      "title": "PhotoBlob",
+      "description": "Immutable compact cloud backup preview for cross-device viewing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Matching photo document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the photo owner."
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 250000,
+          "description": "Compact compressed JPEG data URL for display on other devices."
+        },
+        "thumbDataUrl": {
+          "type": "string",
+          "maxLength": 90000,
+          "description": "Compact compressed JPEG thumbnail data URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "dataUrl", "thumbDataUrl", "createdAt"]
+    },
+    "CloudAlbum": {
+      "title": "CloudAlbum",
+      "description": "Synced user album.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique album ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the album owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Album title."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Album description."
+        },
+        "coverPhotoId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional cover photo ID."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Unix epoch ms when album was created."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "description",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents restricted strictly to the owning verified Google user."
+    },
+    "/users/{userId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/CloudPhoto" },
+      "description": "User's synced photo metadata and scene search index."
+    },
+    "/users/{userId}/photoBlobs/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoBlob" },
+      "description": "Immutable compact JPEG preview backups for cross-device photo access."
+    },
+    "/users/{userId}/albums/{albumId}": {
+      "schema": { "$ref": "#/entities/CloudAlbum" },
+      "description": "User's synced albums."
+    }
+  }
+}

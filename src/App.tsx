@@ -1,6 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
-import { FolderOpen, Images, Layers, MessageSquare, Search, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  FolderOpen,
+  Images,
+  Layers,
+  MessageSquare,
+  Search,
+  Upload,
+  UserCircle2,
+} from "lucide-react";
+import { useAuth } from "./contexts/AuthContext";
 import { analyzePhotoScene } from "./lib/api";
+import {
+  createCloudAlbum,
+  createCloudPhotoWithBlob,
+  deleteCloudAlbum,
+  deleteCloudPhotos,
+  fetchCloudLibrary,
+  fetchPhotoBlob,
+  syncLocalLibraryToCloud,
+  updateCloudAlbum,
+  updateCloudPhotoAlbums,
+  updateCloudPhotoFavorite,
+  updateCloudPhotoScene,
+} from "./lib/cloudSync";
 import { imageSrcToAnalysisBase64 } from "./lib/imageUtils";
 import {
   deleteAlbumById,
@@ -12,6 +34,7 @@ import {
   savePhotosBulk,
 } from "./lib/storage";
 import type { AlbumRecord, AppTab, PhotoRecord } from "./types";
+import { AccountModal } from "./components/AccountModal";
 import { AlbumsView } from "./components/AlbumsView";
 import { AskView } from "./components/AskView";
 import { BrandLogo } from "./components/BrandLogo";
@@ -32,16 +55,41 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: typeof Images }> = [
 ];
 
 export default function App() {
+  const { user, authReady } = useAuth();
+
   const [activeTab, setActiveTab] = useState<AppTab>("photos");
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
   const [albums, setAlbums] = useState<AlbumRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
 
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [gallery3DOpen, setGallery3DOpen] = useState(false);
   const [lightboxPhotoId, setLightboxPhotoId] = useState<string | null>(null);
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+
+  const photosRef = useRef<PhotoRecord[]>([]);
+  const albumsRef = useRef<AlbumRecord[]>([]);
+  const pulledUidRef = useRef<string | null>(null);
+  const pendingCreatesRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+
+  useEffect(() => {
+    albumsRef.current = albums;
+  }, [albums]);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.photoURL]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -66,28 +114,253 @@ export default function App() {
     };
   }, []);
 
+  const reportCloudError = useCallback(
+    (err: unknown, fallback: string) => {
+      console.error(fallback, err);
+      const raw = err instanceof Error ? err.message : "";
+      if (raw.toLowerCase().includes("quota exceeded")) {
+        showToast("Cloud sync quota reached for today.");
+        return;
+      }
+      showToast(fallback);
+    },
+    [showToast]
+  );
+
+  const pullFromCloud = useCallback(
+    async (uid: string, quiet = false) => {
+      setSyncing(true);
+      setSyncStatus("Checking cloud library...");
+      try {
+        const cloud = await fetchCloudLibrary(uid);
+        const localById = new Map(photosRef.current.map((p) => [p.id, p]));
+        const mergedPhotos: PhotoRecord[] = [];
+        const cloudIds = new Set<string>();
+        const newFromCloud: PhotoRecord[] = [];
+
+        for (const cp of cloud.photos) {
+          cloudIds.add(cp.id);
+          const local = localById.get(cp.id);
+          if (local && local.src) {
+            mergedPhotos.push({
+              ...local,
+              title: cp.title,
+              sceneCategory: cp.sceneCategory,
+              sceneDescription: cp.sceneDescription,
+              tags: cp.tags,
+              mood: cp.mood,
+              timeOfDay: cp.timeOfDay,
+              setting: cp.setting,
+              dominantColor: cp.dominantColor,
+              favorite: cp.favorite,
+              albumIds: cp.albumIds,
+              analyzed: cp.analyzed,
+            });
+          } else {
+            let src = cp.imageUrl ?? "";
+            let thumbSrc = cp.imageUrl ?? "";
+            if (!src && cp.hasBlob) {
+              const blob = await fetchPhotoBlob(uid, cp.id);
+              if (blob) {
+                src = blob.dataUrl;
+                thumbSrc = blob.thumbDataUrl;
+              }
+            }
+            if (!src) continue;
+            const hydrated: PhotoRecord = {
+              id: cp.id,
+              title: cp.title,
+              src,
+              thumbSrc: thumbSrc || src,
+              mimeType: cp.mimeType,
+              width: cp.width,
+              height: cp.height,
+              fileSize: cp.fileSize,
+              sceneCategory: cp.sceneCategory,
+              sceneDescription: cp.sceneDescription,
+              tags: cp.tags,
+              mood: cp.mood,
+              timeOfDay: cp.timeOfDay,
+              setting: cp.setting,
+              dominantColor: cp.dominantColor,
+              favorite: cp.favorite,
+              albumIds: cp.albumIds,
+              dateTaken: cp.dateTaken,
+              uploadedAt: cp.uploadedAt,
+              isSample: cp.isSample,
+              analyzed: cp.analyzed,
+            };
+            mergedPhotos.push(hydrated);
+            newFromCloud.push(hydrated);
+          }
+        }
+
+        // Preserve any local-only photos that haven't been backed up yet
+        for (const lp of photosRef.current) {
+          if (!cloudIds.has(lp.id)) {
+            mergedPhotos.push(lp);
+          }
+        }
+        mergedPhotos.sort((a, b) => b.uploadedAt - a.uploadedAt);
+
+        const albumMap = new Map<string, AlbumRecord>();
+        for (const la of albumsRef.current) albumMap.set(la.id, la);
+        for (const ca of cloud.albums) albumMap.set(ca.id, ca);
+        const mergedAlbums = Array.from(albumMap.values()).sort(
+          (a, b) => b.createdAt - a.createdAt
+        );
+
+        setPhotos(mergedPhotos);
+        setAlbums(mergedAlbums);
+        void savePhotosBulk(mergedPhotos);
+        for (const a of cloud.albums) void saveAlbum(a);
+
+        setLastSyncedAt(Date.now());
+        if (cloud.photos.length === 0 && cloud.albums.length === 0) {
+          setSyncStatus("Cloud account connected. Tap Back up to save this device's library.");
+        } else if (newFromCloud.length > 0) {
+          setSyncStatus(`Synced ${newFromCloud.length} new photo(s) from your cloud account.`);
+          if (!quiet) showToast(`Synced ${newFromCloud.length} photos from cloud`);
+        } else {
+          setSyncStatus(`Up to date (${cloud.photos.length} cloud photos, ${cloud.albums.length} albums).`);
+          if (!quiet) showToast("Library is up to date");
+        }
+      } catch (err) {
+        setSyncStatus("Could not refresh from cloud.");
+        if (!quiet) reportCloudError(err, "Cloud refresh failed");
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [reportCloudError, showToast]
+  );
+
+  // Pull cloud library once per signed-in user session after local DB loads
+  useEffect(() => {
+    if (!authReady || !loaded) return;
+    if (!user) {
+      pulledUidRef.current = null;
+      return;
+    }
+    if (pulledUidRef.current === user.uid) return;
+    pulledUidRef.current = user.uid;
+    void pullFromCloud(user.uid, true);
+  }, [authReady, loaded, user, pullFromCloud]);
+
+  const handleSyncLocalToCloud = useCallback(async () => {
+    if (!user) return;
+    setSyncing(true);
+    setSyncStatus("Starting backup...");
+    try {
+      const { uploadedPhotos, uploadedAlbums } = await syncLocalLibraryToCloud(
+        user,
+        photosRef.current,
+        albumsRef.current,
+        (msg) => setSyncStatus(msg)
+      );
+      setLastSyncedAt(Date.now());
+      if (uploadedPhotos === 0 && uploadedAlbums === 0) {
+        setSyncStatus("Everything on this device is already backed up.");
+        showToast("Already backed up to cloud");
+      } else {
+        setSyncStatus(
+          `Backed up ${uploadedPhotos} photo(s) and ${uploadedAlbums} album(s).`
+        );
+        showToast(`Backed up ${uploadedPhotos} photos to cloud`);
+      }
+    } catch (err) {
+      setSyncStatus("Backup paused. Check connection and try again.");
+      reportCloudError(err, "Could not complete cloud backup");
+    } finally {
+      setSyncing(false);
+    }
+  }, [user, reportCloudError, showToast]);
+
   const activeLightboxPhoto = lightboxPhotoId
     ? photos.find((p) => p.id === lightboxPhotoId) ?? null
     : null;
 
-  const handlePhotoAdded = useCallback((photo: PhotoRecord) => {
-    setPhotos((prev) => [photo, ...prev]);
-    void savePhoto(photo);
-  }, []);
+  const handlePhotoAdded = useCallback(
+    (photo: PhotoRecord) => {
+      setPhotos((prev) => [photo, ...prev]);
+      void savePhoto(photo);
+      if (user) {
+        const createPromise = createCloudPhotoWithBlob(user.uid, photo)
+          .then(() => setLastSyncedAt(Date.now()))
+          .catch((err) => reportCloudError(err, "Saved locally (cloud sync failed)"))
+          .finally(() => {
+            pendingCreatesRef.current.delete(photo.id);
+          });
+        pendingCreatesRef.current.set(photo.id, createPromise);
+      }
+    },
+    [user, reportCloudError]
+  );
 
-  const handleUpdatePhoto = useCallback((updated: PhotoRecord) => {
-    setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    void savePhoto(updated);
-  }, []);
+  const handleUpdatePhoto = useCallback(
+    (updated: PhotoRecord) => {
+      const previous = photosRef.current.find((p) => p.id === updated.id);
+      setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      void savePhoto(updated);
 
-  const handleToggleFavorite = useCallback((id: string) => {
-    setPhotos((prev) => {
-      const next = prev.map((p) => (p.id === id ? { ...p, favorite: !p.favorite } : p));
-      const changed = next.find((p) => p.id === id);
-      if (changed) void savePhoto(changed);
-      return next;
-    });
-  }, []);
+      if (user && previous) {
+        const favoriteChanged = previous.favorite !== updated.favorite;
+        const albumsChanged =
+          previous.albumIds.join("|") !== updated.albumIds.join("|");
+        const sceneChanged =
+          previous.title !== updated.title ||
+          previous.sceneCategory !== updated.sceneCategory ||
+          previous.sceneDescription !== updated.sceneDescription ||
+          previous.mood !== updated.mood ||
+          previous.timeOfDay !== updated.timeOfDay ||
+          previous.setting !== updated.setting ||
+          previous.dominantColor !== updated.dominantColor ||
+          previous.analyzed !== updated.analyzed ||
+          previous.tags.join("|") !== updated.tags.join("|");
+
+        const pendingCreate = pendingCreatesRef.current.get(updated.id);
+        const runUpdates = async () => {
+          if (pendingCreate) await pendingCreate;
+          if (favoriteChanged) {
+            await updateCloudPhotoFavorite(user.uid, updated.id, updated.favorite).catch((err) =>
+              reportCloudError(err, "Could not sync favorite")
+            );
+          }
+          if (albumsChanged) {
+            await updateCloudPhotoAlbums(user.uid, updated.id, updated.albumIds).catch((err) =>
+              reportCloudError(err, "Could not sync album change")
+            );
+          }
+          if (sceneChanged) {
+            await updateCloudPhotoScene(user.uid, updated).catch((err) =>
+              reportCloudError(err, "Could not sync scene details")
+            );
+          }
+        };
+        void runUpdates();
+      }
+    },
+    [user, reportCloudError]
+  );
+
+  const handleToggleFavorite = useCallback(
+    (id: string) => {
+      setPhotos((prev) => {
+        const next = prev.map((p) => (p.id === id ? { ...p, favorite: !p.favorite } : p));
+        const changed = next.find((p) => p.id === id);
+        if (changed) {
+          void savePhoto(changed);
+          if (user) {
+            void updateCloudPhotoFavorite(user.uid, changed.id, changed.favorite).catch((err) =>
+              reportCloudError(err, "Could not sync favorite")
+            );
+          }
+        }
+        return next;
+      });
+    },
+    [user, reportCloudError]
+  );
 
   const handleFavoriteMany = useCallback(
     (ids: string[], favorite: boolean) => {
@@ -101,11 +374,18 @@ export default function App() {
           return copy;
         });
         void savePhotosBulk(updated);
+        if (user) {
+          for (const item of updated) {
+            void updateCloudPhotoFavorite(user.uid, item.id, item.favorite).catch((err) =>
+              reportCloudError(err, "Could not sync favorites")
+            );
+          }
+        }
         return next;
       });
       showToast(`Updated ${ids.length} ${ids.length === 1 ? "photo" : "photos"}`);
     },
-    [showToast]
+    [user, reportCloudError, showToast]
   );
 
   const handleDeleteMany = useCallback(
@@ -113,12 +393,17 @@ export default function App() {
       const idSet = new Set(ids);
       setPhotos((prev) => prev.filter((p) => !idSet.has(p.id)));
       void deletePhotosByIds(ids);
+      if (user) {
+        void deleteCloudPhotos(user.uid, ids).catch((err) =>
+          reportCloudError(err, "Could not remove from cloud")
+        );
+      }
       if (lightboxPhotoId && idSet.has(lightboxPhotoId)) {
         setLightboxPhotoId(null);
       }
       showToast(`Deleted ${ids.length} ${ids.length === 1 ? "photo" : "photos"}`);
     },
-    [lightboxPhotoId, showToast]
+    [user, lightboxPhotoId, reportCloudError, showToast]
   );
 
   const handleAddManyToAlbum = useCallback(
@@ -133,12 +418,19 @@ export default function App() {
           return copy;
         });
         void savePhotosBulk(changed);
+        if (user) {
+          for (const item of changed) {
+            void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
+              reportCloudError(err, "Could not sync album membership")
+            );
+          }
+        }
         return next;
       });
       const albumName = albums.find((a) => a.id === albumId)?.name ?? "album";
       showToast(`Added to ${albumName}`);
     },
-    [albums, showToast]
+    [albums, user, reportCloudError, showToast]
   );
 
   const handleCreateAlbum = useCallback(
@@ -152,6 +444,11 @@ export default function App() {
       };
       setAlbums((prev) => [newAlbum, ...prev]);
       void saveAlbum(newAlbum);
+      if (user) {
+        void createCloudAlbum(user.uid, newAlbum).catch((err) =>
+          reportCloudError(err, "Could not sync new album")
+        );
+      }
 
       if (initialPhotoIds.length > 0) {
         const idSet = new Set(initialPhotoIds);
@@ -169,27 +466,49 @@ export default function App() {
             return copy;
           });
           void savePhotosBulk(changed);
+          if (user) {
+            for (const item of changed) {
+              void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
+                reportCloudError(err, "Could not sync album photos")
+              );
+            }
+          }
           return next;
         });
       }
       showToast(`Created album "${name}"`);
     },
-    [showToast]
+    [user, reportCloudError, showToast]
   );
 
-  const handleRenameAlbum = useCallback((id: string, name: string, description: string) => {
-    setAlbums((prev) => {
-      const next = prev.map((a) => (a.id === id ? { ...a, name, description } : a));
-      const changed = next.find((a) => a.id === id);
-      if (changed) void saveAlbum(changed);
-      return next;
-    });
-  }, []);
+  const handleRenameAlbum = useCallback(
+    (id: string, name: string, description: string) => {
+      setAlbums((prev) => {
+        const next = prev.map((a) => (a.id === id ? { ...a, name, description } : a));
+        const changed = next.find((a) => a.id === id);
+        if (changed) {
+          void saveAlbum(changed);
+          if (user) {
+            void updateCloudAlbum(user.uid, changed).catch((err) =>
+              reportCloudError(err, "Could not sync album rename")
+            );
+          }
+        }
+        return next;
+      });
+    },
+    [user, reportCloudError]
+  );
 
   const handleDeleteAlbum = useCallback(
     (id: string) => {
       setAlbums((prev) => prev.filter((a) => a.id !== id));
       void deleteAlbumById(id);
+      if (user) {
+        void deleteCloudAlbum(user.uid, id).catch((err) =>
+          reportCloudError(err, "Could not delete album from cloud")
+        );
+      }
       setPhotos((prev) => {
         const changed: PhotoRecord[] = [];
         const next = prev.map((p) => {
@@ -199,11 +518,18 @@ export default function App() {
           return copy;
         });
         void savePhotosBulk(changed);
+        if (user) {
+          for (const item of changed) {
+            void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
+              reportCloudError(err, "Could not sync album removal")
+            );
+          }
+        }
         return next;
       });
       showToast("Album deleted");
     },
-    [showToast]
+    [user, reportCloudError, showToast]
   );
 
   const handleSetAlbumPhotos = useCallback(
@@ -225,11 +551,18 @@ export default function App() {
           return copy;
         });
         void savePhotosBulk(changed);
+        if (user) {
+          for (const item of changed) {
+            void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
+              reportCloudError(err, "Could not sync album photos")
+            );
+          }
+        }
         return next;
       });
       showToast("Album updated");
     },
-    [showToast]
+    [user, reportCloudError, showToast]
   );
 
   const handleReanalyzePhoto = useCallback(
@@ -260,7 +593,7 @@ export default function App() {
       showToast(`Indexing ${ids.length} ${ids.length === 1 ? "photo" : "photos"}...`);
       let successCount = 0;
       for (const id of ids) {
-        const photo = photos.find((p) => p.id === id);
+        const photo = photosRef.current.find((p) => p.id === id);
         if (!photo) continue;
         try {
           await handleReanalyzePhoto(photo);
@@ -270,12 +603,12 @@ export default function App() {
         }
       }
       if (successCount === 0) {
-        showToast("Could not re-index photos. Check Settings > Secrets.");
+        showToast("Could not re-index photos. Check connection.");
       } else {
         showToast(`Indexed ${successCount} of ${ids.length} photos`);
       }
     },
-    [photos, handleReanalyzePhoto, showToast]
+    [handleReanalyzePhoto, showToast]
   );
 
   const handleSearchWithPrompt = useCallback((prompt: string) => {
@@ -290,11 +623,13 @@ export default function App() {
     showToast("Sample photo roll loaded");
   }, [showToast]);
 
+  const userInitial = (user?.displayName ?? user?.email ?? "M").slice(0, 1).toUpperCase();
+
   return (
     <div className="min-h-screen bg-[#F7F7F8] text-zinc-900">
       {/* Desktop Top Bar: 3-zone contract */}
       <header className="hidden md:block sticky top-0 z-30 border-b border-zinc-200/80 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-6 px-6 lg:px-8">
           <button
             type="button"
             onClick={() => setActiveTab("photos")}
@@ -324,19 +659,54 @@ export default function App() {
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setUploadOpen(true)}
-            className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Upload className="h-4 w-4" />
-            Add Photos
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAccountOpen(true)}
+              aria-label={user ? "Account and cloud sync" : "Sign in with Google"}
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {user ? (
+                <>
+                  {user.photoURL && !avatarFailed ? (
+                    <img
+                      src={user.photoURL}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className="h-6 w-6 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[11px] font-semibold text-white">
+                      {userInitial}
+                    </span>
+                  )}
+                  <span className="hidden lg:inline max-w-[100px] truncate">
+                    {user.displayName?.split(" ")[0] ?? "Account"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <UserCircle2 className="h-4 w-4 text-zinc-500" />
+                  <span>Sign in</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setUploadOpen(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Upload className="h-4 w-4" />
+              Add Photos
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Mobile Top Bar (52px) */}
-      <header className="md:hidden sticky top-0 z-30 h-[52px] border-b border-zinc-200/80 bg-white/90 backdrop-blur-md px-4 flex items-center justify-between">
+      <header className="md:hidden sticky top-0 z-30 h-[52px] border-b border-zinc-200/80 bg-white/90 backdrop-blur-md px-4 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setActiveTab("photos")}
@@ -344,15 +714,43 @@ export default function App() {
         >
           <BrandLogo size={26} withWordmark />
         </button>
-        <button
-          type="button"
-          onClick={() => setUploadOpen(true)}
-          aria-label="Add photos"
-          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Upload className="h-3.5 w-3.5" />
-          Add
-        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAccountOpen(true)}
+            aria-label={user ? "Account and cloud sync" : "Sign in with Google"}
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+          >
+            {user ? (
+              user.photoURL && !avatarFailed ? (
+                <img
+                  src={user.photoURL}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="h-6 w-6 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[11px] font-semibold text-white">
+                  {userInitial}
+                </span>
+              )
+            ) : (
+              <UserCircle2 className="h-5 w-5 text-zinc-600" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUploadOpen(true)}
+            aria-label="Add photos"
+            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Add
+          </button>
+        </div>
       </header>
 
       <main className="mx-auto max-w-7xl px-4 pt-5 pb-24 sm:px-6 md:pb-12 md:pt-7 lg:px-8">
@@ -467,6 +865,20 @@ export default function App() {
           onOpenPhoto={(photo) => setLightboxPhotoId(photo.id)}
         />
       )}
+
+      <AccountModal
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        localPhotoCount={photos.length}
+        localAlbumCount={albums.length}
+        syncing={syncing}
+        syncStatus={syncStatus}
+        lastSyncedAt={lastSyncedAt}
+        onSyncLocalToCloud={handleSyncLocalToCloud}
+        onPullFromCloud={async () => {
+          if (user) await pullFromCloud(user.uid, false);
+        }}
+      />
 
       <UploadSheet
         open={uploadOpen}

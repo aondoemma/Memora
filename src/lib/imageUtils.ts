@@ -110,6 +110,48 @@ export async function imageSrcToAnalysisBase64(src: string): Promise<{
   };
 }
 
+export async function createCloudPreviewPair(
+  src: string
+): Promise<{ dataUrl: string; thumbDataUrl: string } | null> {
+  try {
+    const img = await loadImageElement(src);
+    const displaySteps: Array<[number, number]> = [
+      [960, 0.72],
+      [800, 0.65],
+      [640, 0.58],
+      [480, 0.52],
+    ];
+    let dataUrl = "";
+    for (const [maxDim, quality] of displaySteps) {
+      const candidate = renderResized(img, maxDim, quality);
+      if (candidate.length <= 245000 && candidate.startsWith("data:image/jpeg;base64,")) {
+        dataUrl = candidate;
+        break;
+      }
+    }
+    if (!dataUrl) return null;
+
+    const thumbSteps: Array<[number, number]> = [
+      [420, 0.65],
+      [320, 0.56],
+      [240, 0.5],
+    ];
+    let thumbDataUrl = "";
+    for (const [maxDim, quality] of thumbSteps) {
+      const candidate = renderResized(img, maxDim, quality);
+      if (candidate.length <= 85000 && candidate.startsWith("data:image/jpeg;base64,")) {
+        thumbDataUrl = candidate;
+        break;
+      }
+    }
+    if (!thumbDataUrl) return null;
+
+    return { dataUrl, thumbDataUrl };
+  } catch {
+    return null;
+  }
+}
+
 export function formatPhotoDate(isoDate: string): string {
   const date = new Date(`${isoDate}T12:00:00`);
   if (Number.isNaN(date.getTime())) return isoDate;
