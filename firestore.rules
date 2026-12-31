@@ -39,6 +39,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
+    function hasParentChat(userId, chatId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId));
+    }
+
     function isValidSceneCategory(cat) {
       return cat is string && cat in [
         'Coast & Beach',
@@ -187,6 +191,69 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidChatThread(data, userId, chatId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'summary', 'keywords',
+          'messageCount', 'lastMessageAtMs', 'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'summary', 'keywords',
+          'messageCount', 'lastMessageAtMs', 'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == chatId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.summary is string
+        && data.summary.size() <= 240
+        && data.keywords is list
+        && data.keywords.size() <= 15
+        && (data.keywords.size() == 0 || (data.keywords[0] is string && data.keywords[0].size() <= 32))
+        && data.messageCount is number
+        && data.messageCount >= 0
+        && data.messageCount <= 5000
+        && data.lastMessageAtMs is number
+        && data.lastMessageAtMs >= 0
+        && data.createdAtMs is number
+        && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, chatId, messageId) {
+      return data.keys().hasAll([
+          'id', 'chatId', 'ownerId', 'role', 'content',
+          'matchedPhotoIds', 'timestampMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'chatId', 'ownerId', 'role', 'content',
+          'matchedPhotoIds', 'note', 'timestampMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == messageId
+        && isValidId(data.chatId)
+        && data.chatId == chatId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.role is string
+        && data.role in ['user', 'assistant']
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 4000
+        && data.matchedPhotoIds is list
+        && data.matchedPhotoIds.size() <= 12
+        && (data.matchedPhotoIds.size() == 0 || (data.matchedPhotoIds[0] is string && data.matchedPhotoIds[0].size() <= 128))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.timestampMs is number
+        && data.timestampMs >= 0
+        && data.createdAt is timestamp;
+    }
+
     // Users (PII strictly owner-only; no list)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -272,6 +339,47 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'coverPhotoId', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(albumId) && isVerifiedOwner(userId);
+      }
+
+      // Saved & indexed AI chat threads
+      match /chats/{chatId} {
+        allow get: if isValidId(userId) && isValidId(chatId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidChatThread(incoming(), userId, chatId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidChatThread(incoming(), userId, chatId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'summary', 'keywords', 'messageCount', 'lastMessageAtMs', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId);
+
+        // Immutable messages inside a saved chat thread
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(chatId)
+            && isValidId(messageId)
+            && isValidChatMessage(incoming(), userId, chatId, messageId)
+            && incoming().createdAt == request.time
+            && hasParentChat(userId, chatId);
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isVerifiedOwner(userId);
+        }
       }
     }
   }

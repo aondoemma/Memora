@@ -132,5 +132,16 @@ export interface ChatMessage {
   matchedPhotoIds?: string[];
   sources?: CitationSource[];
   timestamp: number;
+  note?: string;
 }
 
+export interface ChatThread {
+  id: string;
+  title: string;
+  summary: string;
+  keywords: string[];
+  messageCount: number;
+  lastMessageAt: number;
+  createdAt: number;
+  messages: ChatMessage[];
+}

@@ -145,13 +145,15 @@ export async function sendAssistantMessage(params: {
   message: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   photos: PhotoRecord[];
+  pastChats?: Array<{ title: string; date: string; summary: string; keywords: string[] }>;
   useWebSearch: boolean;
 }): Promise<{
   reply: string;
   matchedPhotoIds: string[];
   sources: import("../types").CitationSource[];
+  webSearchNote?: string;
 }> {
-  const compact = params.photos.map((p) => ({
+  const compact = params.photos.slice(0, 140).map((p) => ({
     id: p.id,
     title: p.title,
     sceneCategory: p.sceneCategory,
@@ -169,8 +171,9 @@ export async function sendAssistantMessage(params: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       message: params.message,
-      history: params.history.slice(-10),
+      history: params.history.slice(-8),
       photos: compact,
+      pastChats: params.pastChats ?? [],
       useWebSearch: params.useWebSearch,
     }),
   });
@@ -183,6 +186,6 @@ export async function sendAssistantMessage(params: {
     reply: String(payload?.reply ?? ""),
     matchedPhotoIds: Array.isArray(payload?.matchedPhotoIds) ? payload.matchedPhotoIds : [],
     sources: Array.isArray(payload?.sources) ? payload.sources : [],
+    ...(typeof payload?.webSearchNote === "string" ? { webSearchNote: payload.webSearchNote } : {}),
   };
 }
-

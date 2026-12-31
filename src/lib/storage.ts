@@ -1,12 +1,13 @@
 import { SAMPLE_ALBUMS, SAMPLE_PHOTOS } from "../data/sampleLibrary";
-import type { AlbumRecord, PhotoRecord } from "../types";
+import type { AlbumRecord, ChatThread, PhotoRecord } from "../types";
 
 const DB_NAME = "lensroll_library_v1";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_PHOTOS = "photos";
 const STORE_ALBUMS = "albums";
 const STORE_META = "meta";
 const STORE_VIDEOS = "videos";
+const STORE_CHATS = "chatThreads";
 
 const RECENT_SEARCHES_KEY = "lensroll_recent_searches";
 
@@ -30,6 +31,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_VIDEOS)) {
         db.createObjectStore(STORE_VIDEOS, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(STORE_CHATS)) {
+        db.createObjectStore(STORE_CHATS, { keyPath: "id" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -276,3 +280,48 @@ export function clearRecentSearches(): void {
     // ignore
   }
 }
+
+export async function loadChatThreads(): Promise<ChatThread[]> {
+  try {
+    const db = await openDb();
+    const threads = await getAllFromStore<ChatThread>(db, STORE_CHATS);
+    db.close();
+    return threads
+      .filter((t) => t && typeof t.id === "string" && Array.isArray(t.messages))
+      .sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+  } catch (err) {
+    console.warn("Unable to load saved chats:", err);
+    return [];
+  }
+}
+
+export async function saveChatThread(thread: ChatThread): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_CHATS, "readwrite");
+      tx.objectStore(STORE_CHATS).put(thread);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch (err) {
+    console.warn("Unable to save chat thread:", err);
+  }
+}
+
+export async function deleteChatThread(id: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_CHATS, "readwrite");
+      tx.objectStore(STORE_CHATS).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch (err) {
+    console.warn("Unable to delete chat thread:", err);
+  }
+}
+

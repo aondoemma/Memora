@@ -1119,6 +1119,8 @@ export default function App() {
               <AskView
                 photos={photos}
                 onOpenPhoto={(photo) => setLightboxPhotoId(photo.id)}
+                userId={user?.uid}
+                isVerifiedUser={Boolean(user?.emailVerified)}
               />
             )}
 

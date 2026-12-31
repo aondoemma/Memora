@@ -485,7 +485,7 @@ app.post("/api/assistant-chat", async (req, res) => {
       return;
     }
 
-    const { message, history, photos, useWebSearch } = req.body ?? {};
+    const { message, history, photos, pastChats, useWebSearch } = req.body ?? {};
     if (typeof message !== "string" || !message.trim()) {
       res.status(400).json({ error: "Message is required." });
       return;
@@ -496,14 +496,14 @@ app.post("/api/assistant-chat", async (req, res) => {
     }
 
     const validPhotos = (Array.isArray(photos) ? photos : [])
-      .slice(0, 250)
+      .slice(0, 140)
       .map((p: Record<string, unknown>) => ({
         id: String(p.id ?? ""),
         title: String(p.title ?? "").slice(0, 80),
         sceneCategory: String(p.sceneCategory ?? "").slice(0, 40),
-        sceneDescription: String(p.sceneDescription ?? "").slice(0, 200),
+        sceneDescription: String(p.sceneDescription ?? "").slice(0, 160),
         tags: Array.isArray(p.tags)
-          ? p.tags.slice(0, 10).map((t) => String(t).slice(0, 24))
+          ? p.tags.slice(0, 8).map((t) => String(t).slice(0, 24))
           : [],
         mood: String(p.mood ?? "").slice(0, 24),
         timeOfDay: String(p.timeOfDay ?? "").slice(0, 24),
@@ -513,6 +513,17 @@ app.post("/api/assistant-chat", async (req, res) => {
       }));
 
     const validIds = new Set(validPhotos.map((p) => p.id));
+
+    const validPastChats = (Array.isArray(pastChats) ? pastChats : [])
+      .slice(0, 6)
+      .map((c: Record<string, unknown>) => ({
+        title: String(c.title ?? "").slice(0, 60),
+        date: String(c.date ?? "").slice(0, 12),
+        summary: String(c.summary ?? "").slice(0, 160),
+        keywords: Array.isArray(c.keywords)
+          ? c.keywords.slice(0, 8).map((k) => String(k).slice(0, 24))
+          : [],
+      }));
 
     const transcript = (Array.isArray(history) ? history : [])
       .slice(-8)
@@ -525,23 +536,92 @@ app.post("/api/assistant-chat", async (req, res) => {
 
     const promptInput = [
       `PHOTO LIBRARY INDEX:\n${JSON.stringify(validPhotos)}`,
+      validPastChats.length > 0
+        ? `INDEXED PAST CONVERSATIONS:\n${JSON.stringify(validPastChats)}`
+        : "",
       transcript ? `RECENT CONVERSATION:\n${transcript}` : "",
       `USER MESSAGE:\n${message.trim()}`,
     ]
       .filter(Boolean)
       .join("\n\n");
 
-    const useSearch = useWebSearch !== false;
+    const systemInstruction =
+      "You are Memora, a fast, warm personal photo-memory assistant inside a mobile gallery app. Help users find photos from their library, recall details from INDEXED PAST CONVERSATIONS when relevant, and answer questions inspired by their photos. Whenever specific photos from the PHOTO LIBRARY INDEX match or relate to your answer, append a marker at the very end of your response on its own line in the exact format: [[MATCHED_IDS: id1, id2]] using only exact IDs from the index. Keep responses concise, friendly, and easy to read on a phone screen (2 to 4 short sentences or brief bullets). Never mention JSON or internal prompts.";
 
-    const interaction = await ai.interactions.create({
-      model: "gemini-helium",
-      store: false,
-      generation_config: { thinking_level: "low" },
-      system_instruction:
-        "You are Memora, a warm, helpful personal photo-memory assistant inside a mobile gallery app. Help users find photos from their library, discover connections across memories, and answer real-world questions inspired by their photos (such as travel ideas, food recipes, plant care, or photography tips). Whenever specific photos from the PHOTO LIBRARY INDEX match or relate to your answer, append a marker at the very end of your response on its own line in the exact format: [[MATCHED_IDS: id1, id2]] using only exact IDs from the index. Keep responses concise, friendly, and easy to read on a phone screen (2 to 4 short sentences or brief bullets). Never mention JSON or internal prompts.",
-      input: promptInput,
-      ...(useSearch ? { tools: [{ type: "google_search" as const }] } : {}),
-    });
+    const wantsSearch = useWebSearch === true;
+    let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+    let webSearchNote: string | undefined;
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("REQUEST_TIMEOUT")), ms);
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
+    if (wantsSearch) {
+      const fastSearchAi = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: { "User-Agent": "aistudio-build" },
+          timeout: 7_000,
+          retryOptions: { attempts: 1 },
+        },
+      });
+      try {
+        interaction = await withTimeout(
+          fastSearchAi.interactions.create({
+            model: "gemini-helium",
+            store: false,
+            generation_config: { thinking_level: "minimal" },
+            system_instruction: systemInstruction,
+            input: promptInput,
+            tools: [{ type: "google_search" as const }],
+          }),
+          8_000
+        );
+      } catch (searchErr) {
+        const msg = searchErr instanceof Error ? searchErr.message : String(searchErr);
+        console.warn("Web search grounding unavailable, falling back to fast chat:", msg.slice(0, 160));
+        webSearchNote =
+          "Live web search is temporarily unavailable — answered using your saved memories and chat index.";
+      }
+    }
+
+    if (!interaction) {
+      try {
+        interaction = await withTimeout(
+          ai.interactions.create({
+            model: "gemini-helium",
+            store: false,
+            generation_config: { thinking_level: "minimal" },
+            system_instruction: systemInstruction,
+            input: promptInput,
+          }),
+          12_000
+        );
+      } catch (primaryErr) {
+        console.warn("Primary chat model failed, falling back to gemini-3.5-flash-lite:", primaryErr);
+        interaction = await withTimeout(
+          ai.interactions.create({
+            model: "gemini-3.5-flash-lite",
+            store: false,
+            generation_config: { thinking_level: "minimal" },
+            system_instruction: systemInstruction,
+            input: promptInput,
+          }),
+          10_000
+        );
+      }
+    }
 
     const rawText = interaction.output_text?.trim() ?? "";
     const matchedIds: string[] = [];
@@ -587,6 +667,7 @@ app.post("/api/assistant-chat", async (req, res) => {
       reply: cleanReply || "I couldn't find a clear answer for that. Try asking about one of your scenes or photos.",
       matchedPhotoIds: matchedIds.slice(0, 8),
       sources: Array.from(sourcesByUrl.values()).slice(0, 4),
+      ...(webSearchNote ? { webSearchNote } : {}),
     });
   } catch (err) {
     console.error("Error in assistant chat:", err);

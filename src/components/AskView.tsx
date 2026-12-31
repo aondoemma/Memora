@@ -1,29 +1,48 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ExternalLink,
   Globe,
+  History,
   Loader2,
+  MessageSquarePlus,
   Mic,
   MicOff,
-  RotateCcw,
+  Search,
+  Trash2,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { sendAssistantMessage } from "../lib/api";
-import type { ChatMessage, PhotoRecord } from "../types";
+import {
+  buildIndexedThread,
+  searchChatThreads,
+  selectRelevantPastChats,
+} from "../lib/chatIndex";
+import {
+  deleteCloudChatThread,
+  fetchCloudChatMessages,
+  fetchCloudChats,
+  saveCloudChatMessage,
+  upsertCloudChatThread,
+} from "../lib/cloudSync";
+import { deleteChatThread, loadChatThreads, saveChatThread } from "../lib/storage";
+import type { ChatMessage, ChatThread, PhotoRecord } from "../types";
 import { BrandLogo } from "./BrandLogo";
 
 interface AskViewProps {
   photos: PhotoRecord[];
   onOpenPhoto: (photo: PhotoRecord) => void;
+  userId?: string;
+  isVerifiedUser?: boolean;
 }
 
 const STARTER_QUESTIONS = [
   "Show me calm photos that would make a great phone wallpaper",
-  "How can I make the croissant and coffee in my breakfast photo at home?",
-  "Give me travel tips inspired by my rainy night street and mountain photos",
   "Which of my photos have warm golden hour lighting?",
+  "Group my favorite memories and tell me what they have in common",
+  "What photos did I save recently?",
 ];
 
 interface SpeechRecognitionInstance {
@@ -46,11 +65,35 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionInstance) | nul
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-export function AskView({ photos, onOpenPhoto }: AskViewProps) {
+function makeChatId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function formatThreadTime(ms: number): string {
+  const diff = Date.now() - ms;
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskViewProps) {
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => makeChatId("chat"));
+  const [activeCreatedAt, setActiveCreatedAt] = useState<number>(() => Date.now());
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(true);
+
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [useWebSearch, setUseWebSearch] = useState(true);
+  // Default off so photo & memory chat replies in ~1s without stalling on search quota
+  const [useWebSearch, setUseWebSearch] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -58,12 +101,61 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
 
   const endRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const threadsRef = useRef<ChatThread[]>([]);
+  threadsRef.current = threads;
+
+  const canCloudSync = Boolean(userId && isVerifiedUser);
 
   const photoMap = useMemo(() => {
     const map = new Map<string, PhotoRecord>();
     for (const p of photos) map.set(p.id, p);
     return map;
   }, [photos]);
+
+  const filteredHistory = useMemo(
+    () => searchChatThreads(threads, historyQuery),
+    [threads, historyQuery]
+  );
+
+  // Load saved & indexed chat threads from IndexedDB, then merge cloud metadata
+  useEffect(() => {
+    let cancelled = false;
+    const loadAll = async () => {
+      setHistoryLoading(true);
+      const localThreads = await loadChatThreads();
+      if (cancelled) return;
+      setThreads(localThreads);
+      setHistoryLoading(false);
+
+      if (!canCloudSync || !userId) return;
+      try {
+        const cloudThreads = await fetchCloudChats(userId);
+        if (cancelled || cloudThreads.length === 0) return;
+
+        const mergedMap = new Map<string, ChatThread>();
+        for (const t of localThreads) mergedMap.set(t.id, t);
+        for (const ct of cloudThreads) {
+          const existing = mergedMap.get(ct.id);
+          if (!existing) {
+            mergedMap.set(ct.id, ct);
+          } else if (ct.lastMessageAt > existing.lastMessageAt && existing.messages.length === 0) {
+            mergedMap.set(ct.id, ct);
+          }
+        }
+        const merged = Array.from(mergedMap.values()).sort(
+          (a, b) => b.lastMessageAt - a.lastMessageAt
+        );
+        setThreads(merged);
+      } catch (err) {
+        console.warn("Cloud chat history load skipped:", err);
+      }
+    };
+
+    void loadAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [canCloudSync, userId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -77,6 +169,32 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
       }
     };
   }, []);
+
+  const persistThreadUpdate = useCallback(
+    async (
+      threadId: string,
+      createdAt: number,
+      nextMessages: ChatMessage[],
+      newMsgToSync: ChatMessage
+    ) => {
+      const indexed = buildIndexedThread(threadId, nextMessages, createdAt);
+      setThreads((prev) => {
+        const others = prev.filter((t) => t.id !== indexed.id);
+        return [indexed, ...others].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+      });
+      await saveChatThread(indexed);
+
+      if (canCloudSync && userId) {
+        try {
+          await upsertCloudChatThread(userId, indexed);
+          await saveCloudChatMessage(userId, indexed.id, newMsgToSync);
+        } catch (err) {
+          console.warn("Cloud chat sync failed:", err);
+        }
+      }
+    },
+    [canCloudSync, userId]
+  );
 
   const speakText = (text: string) => {
     if (!speakReplies || typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -92,47 +210,119 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
     const text = (rawText ?? input).trim();
     if (!text || sending) return;
 
+    const threadId = activeThreadId;
+    const createdAt = messages.length === 0 ? Date.now() : activeCreatedAt;
+    if (messages.length === 0) {
+      setActiveCreatedAt(createdAt);
+    }
+
     const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
+      id: makeChatId("u"),
       role: "user",
       content: text,
       timestamp: Date.now(),
     };
 
-    const historySnapshot = messages.map((m) => ({
+    const historySnapshot = messages.slice(-8).map((m) => ({
       role: m.role,
       content: m.content,
     }));
+    const pastChatsContext = selectRelevantPastChats(threadsRef.current, threadId, text, 5);
+    const messagesWithUser = [...messages, userMsg];
 
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages(messagesWithUser);
     setInput("");
     setChatError(null);
     setVoiceError(null);
+    setShowHistory(false);
     setSending(true);
+
+    // Save user message immediately so it's never lost even if offline
+    void persistThreadUpdate(threadId, createdAt, messagesWithUser, userMsg);
 
     try {
       const response = await sendAssistantMessage({
         message: text,
         history: historySnapshot,
         photos,
+        pastChats: pastChatsContext,
         useWebSearch,
       });
 
       const assistantMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
+        id: makeChatId("a"),
         role: "assistant",
         content: response.reply,
         matchedPhotoIds: response.matchedPhotoIds,
         sources: response.sources,
         timestamp: Date.now(),
+        ...(response.webSearchNote ? { note: response.webSearchNote } : {}),
       };
-      setMessages((prev) => [...prev, assistantMsg]);
+      const messagesWithReply = [...messagesWithUser, assistantMsg];
+      setMessages(messagesWithReply);
+      void persistThreadUpdate(threadId, createdAt, messagesWithReply, assistantMsg);
       speakText(response.reply);
     } catch (err) {
       setChatError(err instanceof Error ? err.message : "Could not reach Memora assistant.");
     } finally {
       setSending(false);
     }
+  };
+
+  const handleOpenThread = async (thread: ChatThread) => {
+    setChatError(null);
+    setVoiceError(null);
+    setActiveThreadId(thread.id);
+    setActiveCreatedAt(thread.createdAt);
+    setShowHistory(false);
+
+    if (thread.messages.length > 0) {
+      setMessages(thread.messages);
+      return;
+    }
+
+    setMessages([]);
+    if (canCloudSync && userId) {
+      try {
+        const cloudMsgs = await fetchCloudChatMessages(userId, thread.id);
+        setMessages(cloudMsgs);
+        const hydrated = buildIndexedThread(thread.id, cloudMsgs, thread.createdAt);
+        setThreads((prev) =>
+          prev.map((t) => (t.id === thread.id ? hydrated : t))
+        );
+        void saveChatThread(hydrated);
+      } catch (err) {
+        console.warn("Could not load cloud messages:", err);
+        setChatError("Could not load saved messages for this chat.");
+      }
+    }
+  };
+
+  const handleDeleteThread = async (id: string) => {
+    setThreads((prev) => prev.filter((t) => t.id !== id));
+    await deleteChatThread(id);
+    if (activeThreadId === id) {
+      startNewChat();
+    }
+    if (canCloudSync && userId) {
+      try {
+        await deleteCloudChatThread(userId, id);
+      } catch (err) {
+        console.warn("Could not delete cloud chat:", err);
+      }
+    }
+  };
+
+  const startNewChat = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setActiveThreadId(makeChatId("chat"));
+    setActiveCreatedAt(Date.now());
+    setMessages([]);
+    setChatError(null);
+    setVoiceError(null);
+    setShowHistory(false);
   };
 
   const toggleVoice = () => {
@@ -176,15 +366,6 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
     }
   };
 
-  const resetChat = () => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    setMessages([]);
-    setChatError(null);
-    setVoiceError(null);
-  };
-
   return (
     <section className="mx-auto flex max-w-3xl flex-col min-h-[calc(100vh-170px)] md:min-h-[calc(100vh-140px)] pb-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b border-zinc-200/90 pb-4">
@@ -193,11 +374,24 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
             Ask Memora
           </h1>
           <p className="mt-1 text-sm text-zinc-500">
-            Chat or speak to find memories, compare scenes, and look up real-world details.
+            Chat or speak with your memories — conversations save and index automatically.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showHistory
+                ? "border-blue-600 bg-blue-50 text-blue-700"
+                : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            History{threads.length > 0 ? ` (${threads.length})` : ""}
+          </button>
+
           <button
             type="button"
             onClick={() => setUseWebSearch((v) => !v)}
@@ -233,15 +427,116 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={resetChat}
+              onClick={startNewChat}
               aria-label="Start new conversation"
+              title="New chat"
               className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 cursor-pointer"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <MessageSquarePlus className="h-4 w-4" />
             </button>
           )}
         </div>
       </div>
+
+      {showHistory && (
+        <div className="mt-4 rounded-2xl border border-zinc-200 bg-white p-3.5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-zinc-900">Saved Chat Index</h2>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="min-h-[32px] inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                New
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHistory(false)}
+                aria-label="Close history"
+                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
+            <input
+              type="text"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              placeholder="Search past chats, topics, or keywords..."
+              aria-label="Search saved chats"
+              className="w-full min-h-[40px] rounded-xl border border-zinc-200 bg-[#F7F7F8] pl-9 pr-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          {historyLoading ? (
+            <p className="py-4 text-center text-xs text-zinc-500">Loading saved chats...</p>
+          ) : filteredHistory.length === 0 ? (
+            <p className="py-4 text-center text-xs text-zinc-500">
+              {threads.length === 0
+                ? "No saved chats yet. Your conversations will appear here automatically."
+                : "No saved chats match your search."}
+            </p>
+          ) : (
+            <div className="max-h-64 overflow-y-auto divide-y divide-zinc-100">
+              {filteredHistory.map(({ thread, snippet }) => {
+                const isActive = thread.id === activeThreadId;
+                return (
+                  <div
+                    key={thread.id}
+                    className={`flex items-start justify-between gap-2 py-2.5 px-2 rounded-xl transition-colors ${
+                      isActive ? "bg-blue-50/70" : "hover:bg-zinc-50"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenThread(thread)}
+                      className="flex-1 min-w-0 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-sm font-medium text-zinc-900">
+                          {thread.title}
+                        </p>
+                        <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
+                          {formatThreadTime(thread.lastMessageAt)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 line-clamp-1 text-xs text-zinc-500">
+                        {snippet || thread.summary || `${thread.messageCount} messages`}
+                      </p>
+                      {thread.keywords.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {thread.keywords.slice(0, 4).map((kw) => (
+                            <span
+                              key={kw}
+                              className="rounded-md border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-zinc-500"
+                            >
+                              {kw}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteThread(thread.id)}
+                      aria-label={`Delete conversation ${thread.title}`}
+                      className="mt-0.5 min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-zinc-400 hover:bg-red-50 hover:text-red-600 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto py-5 space-y-5">
         {messages.length === 0 ? (
@@ -253,7 +548,7 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
                   Your memories, conversational
                 </h2>
                 <p className="mt-1 text-sm text-zinc-500 leading-relaxed">
-                  Ask about any photo in your library or tap the microphone to talk hands-free. Turn on Web Search for live travel tips, recipes, and context.
+                  Ask about any photo or tap the mic to speak. Every chat is saved and indexed so Memora can recall past answers anytime.
                 </p>
               </div>
             </div>
@@ -293,6 +588,10 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
                 >
                   {msg.content}
                 </div>
+
+                {msg.note && (
+                  <p className="mt-1.5 text-[11px] text-zinc-500">{msg.note}</p>
+                )}
 
                 {matchedPhotos.length > 0 && (
                   <div className="mt-2.5 grid w-full max-w-xl grid-cols-2 gap-2.5 sm:grid-cols-3">
@@ -345,7 +644,7 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
           <div className="flex items-center gap-2 text-xs text-zinc-500">
             <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
             <span>
-              {useWebSearch ? "Searching memories & web..." : "Looking through your photos..."}
+              {useWebSearch ? "Checking memories & web..." : "Looking through your memories..."}
             </span>
           </div>
         )}
@@ -393,7 +692,7 @@ export function AskView({ photos, onOpenPhoto }: AskViewProps) {
             placeholder={
               listening
                 ? "Listening... speak now"
-                : "Ask about your photos, or ask the web..."
+                : "Ask about your photos or past chats..."
             }
             aria-label="Message Memora assistant"
             className="min-h-[44px] flex-1 bg-transparent px-1 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"

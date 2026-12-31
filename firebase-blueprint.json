@@ -300,6 +300,143 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Saved and indexed AI assistant conversation thread metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique chat thread ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the thread owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Indexed title for the conversation."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Compact summary preview of the latest reply."
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Bounded list of up to 15 indexed topic keywords."
+        },
+        "messageCount": {
+          "type": "number",
+          "description": "Number of messages in the thread."
+        },
+        "lastMessageAtMs": {
+          "type": "number",
+          "description": "Unix epoch ms of the latest message."
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Unix epoch ms when the thread was created."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "summary",
+        "keywords",
+        "messageCount",
+        "lastMessageAtMs",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single message inside an indexed Memora AI chat thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique message ID."
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent chat thread ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the message owner."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Speaker role."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Message text body."
+        },
+        "matchedPhotoIds": {
+          "type": "array",
+          "description": "Bounded list of up to 12 matched photo IDs."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional status note attached to an assistant reply."
+        },
+        "timestampMs": {
+          "type": "number",
+          "description": "Unix epoch ms when message was sent."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "chatId",
+        "ownerId",
+        "role",
+        "content",
+        "matchedPhotoIds",
+        "timestampMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -318,6 +455,14 @@
     "/users/{userId}/albums/{albumId}": {
       "schema": { "$ref": "#/entities/CloudAlbum" },
       "description": "User's synced albums."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "User's saved and indexed AI chat threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Immutable messages inside a user's saved AI chat thread."
     }
   }
 }

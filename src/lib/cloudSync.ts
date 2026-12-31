@@ -14,7 +14,15 @@ import {
   where,
 } from "firebase/firestore";
 import { ALL_SCENE_CATEGORIES } from "../types";
-import type { AlbumRecord, PhotoRecord, SceneCategory, SettingType, TimeOfDay } from "../types";
+import type {
+  AlbumRecord,
+  ChatMessage,
+  ChatThread,
+  PhotoRecord,
+  SceneCategory,
+  SettingType,
+  TimeOfDay,
+} from "../types";
 import { db, handleFirestoreError, OperationType } from "./firebase";
 import { createCloudPreviewPair } from "./imageUtils";
 
@@ -497,3 +505,177 @@ export async function syncLocalLibraryToCloud(
 
   return { uploadedPhotos, uploadedAlbums };
 }
+
+function sanitizeChatKeywords(keywords: string[] | undefined): string[] {
+  if (!Array.isArray(keywords)) return [];
+  return Array.from(
+    new Set(
+      keywords
+        .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+        .map((k) => k.trim().toLowerCase().slice(0, 32))
+    )
+  ).slice(0, 15);
+}
+
+function sanitizeMatchedPhotoIds(ids: string[] | undefined): string[] {
+  if (!Array.isArray(ids)) return [];
+  return Array.from(
+    new Set(
+      ids
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim().slice(0, 128))
+    )
+  ).slice(0, 12);
+}
+
+export async function fetchCloudChats(uid: string): Promise<ChatThread[]> {
+  const safeUid = safeId(uid);
+  const path = `users/${safeUid}/chats`;
+  try {
+    const q = query(
+      collection(db, "users", safeUid, "chats"),
+      where("ownerId", "==", safeUid),
+      limit(60)
+    );
+    const snap = await getDocs(q);
+    const threads: ChatThread[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id),
+        title: String(data.title ?? "Conversation"),
+        summary: String(data.summary ?? ""),
+        keywords: sanitizeChatKeywords(data.keywords),
+        messageCount: typeof data.messageCount === "number" ? data.messageCount : 0,
+        lastMessageAt: typeof data.lastMessageAtMs === "number" ? data.lastMessageAtMs : Date.now(),
+        createdAt: typeof data.createdAtMs === "number" ? data.createdAtMs : Date.now(),
+        messages: [],
+      };
+    });
+    threads.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+    return threads;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchCloudChatMessages(
+  uid: string,
+  chatId: string
+): Promise<ChatMessage[]> {
+  const safeUid = safeId(uid);
+  const cid = safeId(chatId);
+  const path = `users/${safeUid}/chats/${cid}/messages`;
+  try {
+    const q = query(
+      collection(db, "users", safeUid, "chats", cid, "messages"),
+      where("ownerId", "==", safeUid),
+      limit(120)
+    );
+    const snap = await getDocs(q);
+    const messages: ChatMessage[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id),
+        role: data.role === "assistant" ? "assistant" : "user",
+        content: String(data.content ?? ""),
+        matchedPhotoIds: sanitizeMatchedPhotoIds(data.matchedPhotoIds),
+        ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
+        timestamp: typeof data.timestampMs === "number" ? data.timestampMs : Date.now(),
+      };
+    });
+    messages.sort((a, b) => a.timestamp - b.timestamp);
+    return messages;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function upsertCloudChatThread(uid: string, thread: ChatThread): Promise<void> {
+  const safeUid = safeId(uid);
+  const cid = safeId(thread.id);
+  const path = `users/${safeUid}/chats/${cid}`;
+  const ref = doc(db, "users", safeUid, "chats", cid);
+
+  try {
+    const snap = await getDoc(ref);
+    const common = {
+      title: clampString(thread.title, 120, "New Conversation"),
+      summary: clampString(thread.summary, 240, ""),
+      keywords: sanitizeChatKeywords(thread.keywords),
+      messageCount: Math.max(0, Math.min(5000, Math.round(thread.messageCount || 0))),
+      lastMessageAtMs: Math.max(0, Math.round(thread.lastMessageAt || Date.now())),
+      updatedAt: serverTimestamp(),
+    };
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: cid,
+        ownerId: safeUid,
+        ...common,
+        createdAtMs: Math.max(0, Math.round(thread.createdAt || Date.now())),
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, common);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCloudChatMessage(
+  uid: string,
+  chatId: string,
+  message: ChatMessage
+): Promise<void> {
+  const safeUid = safeId(uid);
+  const cid = safeId(chatId);
+  const mid = safeId(message.id);
+  const path = `users/${safeUid}/chats/${cid}/messages/${mid}`;
+  const content = clampString(message.content, 4000, "");
+  if (!content) return;
+
+  const payload: Record<string, unknown> = {
+    id: mid,
+    chatId: cid,
+    ownerId: safeUid,
+    role: message.role === "assistant" ? "assistant" : "user",
+    content,
+    matchedPhotoIds: sanitizeMatchedPhotoIds(message.matchedPhotoIds),
+    timestampMs: Math.max(0, Math.round(message.timestamp || Date.now())),
+    createdAt: serverTimestamp(),
+  };
+  if (message.note) {
+    payload.note = clampString(message.note, 240);
+  }
+
+  try {
+    await setDoc(doc(db, "users", safeUid, "chats", cid, "messages", mid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudChatThread(uid: string, chatId: string): Promise<void> {
+  const safeUid = safeId(uid);
+  const cid = safeId(chatId);
+  const messagesPath = `users/${safeUid}/chats/${cid}/messages`;
+  try {
+    const q = query(
+      collection(db, "users", safeUid, "chats", cid, "messages"),
+      where("ownerId", "==", safeUid),
+      limit(120)
+    );
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      await deleteDoc(doc(db, "users", safeUid, "chats", cid, "messages", d.id));
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, messagesPath);
+  }
+  try {
+    await deleteDoc(doc(db, "users", safeUid, "chats", cid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${safeUid}/chats/${cid}`);
+  }
+}
+
