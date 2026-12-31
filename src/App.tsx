@@ -732,6 +732,176 @@ export default function App() {
     void drainIncoming();
   }, [loaded, user, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
 
+  // Native Android (Kotlin WebView) auto-save bridge for Screenshots, Downloads, and WhatsApp images
+  useEffect(() => {
+    if (!loaded || !user) return;
+
+    const IMPORTED_KEYS_STORAGE = "memora:native-imported-keys";
+    const readImportedKeys = (): string[] => {
+      try {
+        const raw = localStorage.getItem(IMPORTED_KEYS_STORAGE);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [];
+      } catch {
+        return [];
+      }
+    };
+    const saveImportedKey = (key: string) => {
+      try {
+        const existing = readImportedKeys();
+        if (existing.includes(key)) return;
+        const next = [...existing, key].slice(-2000);
+        localStorage.setItem(IMPORTED_KEYS_STORAGE, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    type NativeBridge = {
+      onMediaReady?: () => void;
+      onMediaImported?: (sourceKey: string, ok: boolean) => void;
+    };
+
+    interface NativeImportPayload {
+      sourceKey?: string;
+      name?: string;
+      mimeType?: string;
+      dataBase64?: string;
+      folder?: string;
+      takenAt?: number;
+    }
+
+    const win = window as Window & {
+      MemoraNative?: NativeBridge;
+      memoraImportMedia?: (payload: NativeImportPayload) => Promise<boolean>;
+    };
+
+    win.memoraImportMedia = async (payload: NativeImportPayload) => {
+      const sourceKey = typeof payload?.sourceKey === "string" ? payload.sourceKey.trim() : "";
+      const notify = (ok: boolean) => {
+        if (sourceKey) {
+          try {
+            win.MemoraNative?.onMediaImported?.(sourceKey, ok);
+          } catch {
+            // ignore bridge error
+          }
+        }
+      };
+
+      try {
+        if (sourceKey && readImportedKeys().includes(sourceKey)) {
+          notify(true);
+          return true;
+        }
+        const mimeType =
+          typeof payload?.mimeType === "string" && payload.mimeType.startsWith("image/")
+            ? payload.mimeType
+            : "image/jpeg";
+        const rawBase64 = typeof payload?.dataBase64 === "string" ? payload.dataBase64 : "";
+        if (!rawBase64 || rawBase64.length > 20_000_000) {
+          notify(false);
+          return false;
+        }
+
+        const cleanBase64 = rawBase64.includes(",")
+          ? rawBase64.slice(rawBase64.indexOf(",") + 1)
+          : rawBase64;
+        const binary = atob(cleanBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const fileName =
+          typeof payload?.name === "string" && payload.name.trim()
+            ? payload.name.trim()
+            : `auto-saved-${Date.now()}.jpg`;
+        const file = new File([bytes], fileName, { type: mimeType });
+        const processed = await processUploadedFile(file);
+
+        const takenMs =
+          typeof payload?.takenAt === "number" && Number.isFinite(payload.takenAt) && payload.takenAt > 0
+            ? payload.takenAt
+            : Date.now();
+        const dateTaken = new Date(takenMs).toISOString().slice(0, 10);
+        const folderTag =
+          typeof payload?.folder === "string" && payload.folder.trim()
+            ? payload.folder.trim().toLowerCase().slice(0, 24)
+            : "";
+        const id = `auto-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const photo: PhotoRecord = {
+          id,
+          title: cleanTitleFromFilename(fileName),
+          src: processed.displayDataUrl,
+          thumbSrc: processed.thumbDataUrl,
+          mimeType: processed.mimeType,
+          width: processed.width,
+          height: processed.height,
+          fileSize: file.size,
+          sceneCategory: "Everyday",
+          sceneDescription: folderTag
+            ? `Auto-saved from ${folderTag}.`
+            : "Auto-saved from device gallery.",
+          tags: Array.from(new Set(["auto-saved", ...(folderTag ? [folderTag] : [])])),
+          mood: "calm",
+          timeOfDay: "midday",
+          setting: "indoor",
+          dominantColor: processed.dominantColor,
+          favorite: false,
+          albumIds: [],
+          dateTaken,
+          uploadedAt: Date.now(),
+          analyzed: false,
+        };
+
+        handlePhotoAdded(photo);
+        if (sourceKey) saveImportedKey(sourceKey);
+        notify(true);
+        showToast(folderTag ? `Auto-saved from ${folderTag}` : "Auto-saved new photo");
+
+        if (settings.autoIndexOnUpload) {
+          void (async () => {
+            try {
+              const { imageBase64, mimeType: analysisMime } = await imageSrcToAnalysisBase64(
+                processed.analysisDataUrl
+              );
+              const result = await analyzePhotoScene(imageBase64, analysisMime);
+              handleUpdatePhoto({
+                ...photo,
+                title: result.title || photo.title,
+                sceneCategory: result.sceneCategory,
+                sceneDescription: result.sceneDescription,
+                tags: Array.from(new Set([...result.tags, ...(folderTag ? [folderTag] : [])])).slice(0, 12),
+                mood: result.mood,
+                timeOfDay: result.timeOfDay,
+                setting: result.setting,
+                dominantColor: result.dominantColor,
+                analyzed: true,
+                analysisError: undefined,
+              });
+            } catch (err) {
+              console.warn("Auto-saved image background indexing failed:", err);
+            }
+          })();
+        }
+        return true;
+      } catch (err) {
+        console.warn("Native media import failed:", err);
+        notify(false);
+        return false;
+      }
+    };
+
+    try {
+      win.MemoraNative?.onMediaReady?.();
+    } catch {
+      // ignore bridge error
+    }
+
+    return () => {
+      delete win.memoraImportMedia;
+    };
+  }, [loaded, user, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
+
   const handleSearchWithPrompt = useCallback((prompt: string) => {
     setPendingSearchQuery(prompt);
     setActiveTab("search");
