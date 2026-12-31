@@ -107,7 +107,12 @@ export function LightboxModal({
     let url = "";
     let mounted = true;
     setVideoUrl(null);
-    if (!photo || photo.mediaType !== "video" || !photo.videoBlobId) return;
+    if (!photo || photo.mediaType !== "video") return;
+    if (photo.nativeVideoUrl) {
+      setVideoUrl(photo.nativeVideoUrl);
+      return;
+    }
+    if (!photo.videoBlobId) return;
     getVideoBlob(photo.videoBlobId).then((blob) => {
       if (!mounted || !blob) return;
       url = URL.createObjectURL(blob);
@@ -117,7 +122,7 @@ export function LightboxModal({
       mounted = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [photo?.id, photo?.mediaType, photo?.videoBlobId]);
+  }, [photo?.id, photo?.mediaType, photo?.videoBlobId, photo?.nativeVideoUrl]);
 
   useEffect(() => {
     return () => {
@@ -235,22 +240,34 @@ export function LightboxModal({
   };
 
   const handleDownload = async () => {
-    if (photo.mediaType === "video" && photo.videoBlobId) {
-      const blob = await getVideoBlob(photo.videoBlobId);
-      if (!blob) {
-        onShowToast?.("Video file is not available on this device.");
+    if (photo.mediaType === "video") {
+      if (photo.nativeVideoUrl) {
+        const ext = photo.mimeType.includes("webm") ? "webm" : "mp4";
+        const link = document.createElement("a");
+        link.href = photo.nativeVideoUrl;
+        link.download = `${photo.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "video"}.${ext}`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
         return;
       }
-      const ext = blob.type.includes("webm") ? "webm" : "mp4";
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${photo.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "video"}.${ext}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
-      return;
+      if (photo.videoBlobId) {
+        const blob = await getVideoBlob(photo.videoBlobId);
+        if (!blob) {
+          onShowToast?.("Video file is not available on this device.");
+          return;
+        }
+        const ext = blob.type.includes("webm") ? "webm" : "mp4";
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${photo.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "video"}.${ext}`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
+        return;
+      }
     }
     const link = document.createElement("a");
     link.href = photo.src;

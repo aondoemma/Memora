@@ -150,6 +150,20 @@ export async function extractVideoMetadataAndPoster(file: File): Promise<Process
     const analysisDataUrl = canvas.toDataURL("image/jpeg", 0.65);
     const dominantColor = sampleDominantColor(ctx, cw, ch);
 
+    const lowerName = file.name.toLowerCase();
+    const inferredMime =
+      file.type && file.type.startsWith("video/")
+        ? file.type
+        : lowerName.endsWith(".webm")
+          ? "video/webm"
+          : lowerName.endsWith(".mov")
+            ? "video/quicktime"
+            : lowerName.endsWith(".3gp")
+              ? "video/3gpp"
+              : lowerName.endsWith(".mkv")
+                ? "video/x-matroska"
+                : "video/mp4";
+
     return {
       posterDataUrl,
       analysisDataUrl,
@@ -157,7 +171,7 @@ export async function extractVideoMetadataAndPoster(file: File): Promise<Process
       height,
       duration,
       dominantColor,
-      mimeType: file.type || "video/mp4",
+      mimeType: inferredMime,
     };
   } finally {
     URL.revokeObjectURL(objectUrl);

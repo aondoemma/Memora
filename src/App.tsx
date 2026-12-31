@@ -54,7 +54,7 @@ import { SpatialGallery3D } from "./components/SpatialGallery3D";
 import { UploadSheet } from "./components/UploadSheet";
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: typeof Images }> = [
-  { id: "photos", label: "Photos", icon: Images },
+  { id: "photos", label: "All", icon: Images },
   { id: "scenes", label: "Scenes", icon: Layers },
   { id: "search", label: "Search", icon: Search },
   { id: "ask", label: "Ask", icon: MessageSquare },
@@ -367,7 +367,7 @@ export default function App() {
         const changed = next.find((p) => p.id === id);
         if (changed) {
           void savePhoto(changed);
-          if (canCloudSync && user) {
+          if (canCloudSync && user && changed.mediaType !== "video") {
             void updateCloudPhotoFavorite(user.uid, changed.id, changed.favorite).catch((err) =>
               reportCloudError(err, "Could not sync favorite")
             );
@@ -393,6 +393,7 @@ export default function App() {
         void savePhotosBulk(updated);
         if (canCloudSync && user) {
           for (const item of updated) {
+            if (item.mediaType === "video") continue;
             void updateCloudPhotoFavorite(user.uid, item.id, item.favorite).catch((err) =>
               reportCloudError(err, "Could not sync favorites")
             );
@@ -400,7 +401,7 @@ export default function App() {
         }
         return next;
       });
-      showToast(`Updated ${ids.length} ${ids.length === 1 ? "photo" : "photos"}`);
+      showToast(`Updated ${ids.length} ${ids.length === 1 ? "item" : "items"}`);
     },
     [canCloudSync, user, reportCloudError, showToast]
   );
@@ -408,17 +409,20 @@ export default function App() {
   const handleDeleteMany = useCallback(
     (ids: string[]) => {
       const idSet = new Set(ids);
+      const cloudIds = photosRef.current
+        .filter((p) => idSet.has(p.id) && p.mediaType !== "video")
+        .map((p) => p.id);
       setPhotos((prev) => prev.filter((p) => !idSet.has(p.id)));
       void deletePhotosByIds(ids);
-      if (canCloudSync && user) {
-        void deleteCloudPhotos(user.uid, ids).catch((err) =>
+      if (canCloudSync && user && cloudIds.length > 0) {
+        void deleteCloudPhotos(user.uid, cloudIds).catch((err) =>
           reportCloudError(err, "Could not remove from cloud")
         );
       }
       if (lightboxPhotoId && idSet.has(lightboxPhotoId)) {
         setLightboxPhotoId(null);
       }
-      showToast(`Deleted ${ids.length} ${ids.length === 1 ? "photo" : "photos"}`);
+      showToast(`Deleted ${ids.length} ${ids.length === 1 ? "item" : "items"}`);
     },
     [canCloudSync, user, lightboxPhotoId, reportCloudError, showToast]
   );
@@ -437,6 +441,7 @@ export default function App() {
         void savePhotosBulk(changed);
         if (canCloudSync && user) {
           for (const item of changed) {
+            if (item.mediaType === "video") continue;
             void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
               reportCloudError(err, "Could not sync album membership")
             );
@@ -485,6 +490,7 @@ export default function App() {
           void savePhotosBulk(changed);
           if (canCloudSync && user) {
             for (const item of changed) {
+              if (item.mediaType === "video") continue;
               void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
                 reportCloudError(err, "Could not sync album photos")
               );
@@ -537,6 +543,7 @@ export default function App() {
         void savePhotosBulk(changed);
         if (canCloudSync && user) {
           for (const item of changed) {
+            if (item.mediaType === "video") continue;
             void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
               reportCloudError(err, "Could not sync album removal")
             );
@@ -570,6 +577,7 @@ export default function App() {
         void savePhotosBulk(changed);
         if (canCloudSync && user) {
           for (const item of changed) {
+            if (item.mediaType === "video") continue;
             void updateCloudPhotoAlbums(user.uid, item.id, item.albumIds).catch((err) =>
               reportCloudError(err, "Could not sync album photos")
             );
@@ -760,6 +768,7 @@ export default function App() {
     type NativeBridge = {
       onMediaReady?: () => void;
       onMediaImported?: (sourceKey: string, ok: boolean) => void;
+      onVideoImported?: (sourceKey: string, ok: boolean) => void;
     };
 
     interface NativeImportPayload {
@@ -771,9 +780,26 @@ export default function App() {
       takenAt?: number;
     }
 
+    interface NativeVideoImportPayload {
+      sourceKey?: string;
+      mediaId?: number | string;
+      name?: string;
+      mimeType?: string;
+      streamUrl?: string;
+      posterBase64?: string;
+      width?: number;
+      height?: number;
+      durationSec?: number;
+      fileSize?: number;
+      folder?: string;
+      takenAt?: number;
+      isNew?: boolean;
+    }
+
     const win = window as Window & {
       MemoraNative?: NativeBridge;
       memoraImportMedia?: (payload: NativeImportPayload) => Promise<boolean>;
+      memoraImportVideo?: (payload: NativeVideoImportPayload) => Promise<boolean>;
     };
 
     win.memoraImportMedia = async (payload: NativeImportPayload) => {
@@ -891,6 +917,142 @@ export default function App() {
       }
     };
 
+    win.memoraImportVideo = async (payload: NativeVideoImportPayload) => {
+      const sourceKey = typeof payload?.sourceKey === "string" ? payload.sourceKey.trim() : "";
+      const notify = (ok: boolean) => {
+        if (sourceKey) {
+          try {
+            win.MemoraNative?.onVideoImported?.(sourceKey, ok);
+          } catch {
+            // ignore bridge error
+          }
+        }
+      };
+
+      try {
+        const mediaId = String(payload?.mediaId ?? "").trim();
+        const streamUrl = typeof payload?.streamUrl === "string" ? payload.streamUrl.trim() : "";
+        if (!mediaId || !streamUrl || !streamUrl.startsWith(window.location.origin)) {
+          notify(false);
+          return false;
+        }
+
+        const id = `native-video-${mediaId}`;
+        if (photosRef.current.some((p) => p.id === id)) {
+          if (sourceKey) saveImportedKey(sourceKey);
+          notify(true);
+          return true;
+        }
+
+        const rawPoster = typeof payload?.posterBase64 === "string" ? payload.posterBase64 : "";
+        if (!rawPoster || rawPoster.length > 5_000_000) {
+          notify(false);
+          return false;
+        }
+        const posterDataUrl = rawPoster.startsWith("data:")
+          ? rawPoster
+          : `data:image/jpeg;base64,${rawPoster}`;
+
+        const mimeType =
+          typeof payload?.mimeType === "string" && payload.mimeType.startsWith("video/")
+            ? payload.mimeType
+            : "video/mp4";
+        const fileName =
+          typeof payload?.name === "string" && payload.name.trim()
+            ? payload.name.trim()
+            : `video-${mediaId}.mp4`;
+        const takenMs =
+          typeof payload?.takenAt === "number" && Number.isFinite(payload.takenAt) && payload.takenAt > 0
+            ? payload.takenAt
+            : Date.now();
+        const dateTaken = new Date(takenMs).toISOString().slice(0, 10);
+        const folderTag =
+          typeof payload?.folder === "string" && payload.folder.trim()
+            ? payload.folder.trim().toLowerCase().slice(0, 24)
+            : "";
+        const durationSec =
+          typeof payload?.durationSec === "number" && Number.isFinite(payload.durationSec)
+            ? Math.max(0, payload.durationSec)
+            : 0;
+        const width =
+          typeof payload?.width === "number" && payload.width > 0 ? Math.round(payload.width) : 640;
+        const height =
+          typeof payload?.height === "number" && payload.height > 0 ? Math.round(payload.height) : 360;
+        const fileSize =
+          typeof payload?.fileSize === "number" && payload.fileSize > 0
+            ? Math.round(payload.fileSize)
+            : 0;
+
+        const videoRecord: PhotoRecord = {
+          id,
+          title: cleanTitleFromFilename(fileName),
+          src: posterDataUrl,
+          thumbSrc: posterDataUrl,
+          mimeType,
+          width,
+          height,
+          fileSize,
+          sceneCategory: "Everyday",
+          sceneDescription: folderTag
+            ? `Video from ${folderTag} on this device.`
+            : "Video from this device.",
+          tags: Array.from(new Set(["video", "auto-saved", ...(folderTag ? [folderTag] : [])])),
+          mood: "calm",
+          timeOfDay: "midday",
+          setting: "indoor",
+          dominantColor: "#334155",
+          favorite: false,
+          albumIds: [],
+          dateTaken,
+          uploadedAt: takenMs,
+          analyzed: false,
+          mediaType: "video",
+          duration: durationSec,
+          nativeVideoUrl: streamUrl,
+        };
+
+        handlePhotoAdded(videoRecord);
+        if (sourceKey) saveImportedKey(sourceKey);
+        notify(true);
+
+        if (payload?.isNew) {
+          showToast(folderTag ? `Added video from ${folderTag}` : "Added new video");
+          if (settings.autoIndexOnUpload) {
+            void (async () => {
+              try {
+                const { imageBase64, mimeType: analysisMime } = await imageSrcToAnalysisBase64(
+                  posterDataUrl
+                );
+                const result = await analyzePhotoScene(imageBase64, analysisMime);
+                handleUpdatePhoto({
+                  ...videoRecord,
+                  title: result.title || videoRecord.title,
+                  sceneCategory: result.sceneCategory,
+                  sceneDescription: result.sceneDescription,
+                  tags: Array.from(
+                    new Set(["video", ...result.tags, ...(folderTag ? [folderTag] : [])])
+                  ).slice(0, 14),
+                  mood: result.mood,
+                  timeOfDay: result.timeOfDay,
+                  setting: result.setting,
+                  dominantColor: result.dominantColor || videoRecord.dominantColor,
+                  analyzed: true,
+                  analysisError: undefined,
+                });
+              } catch (err) {
+                console.warn("Auto-saved video background indexing failed:", err);
+              }
+            })();
+          }
+        }
+        return true;
+      } catch (err) {
+        console.warn("Native video import failed:", err);
+        notify(false);
+        return false;
+      }
+    };
+
     try {
       win.MemoraNative?.onMediaReady?.();
     } catch {
@@ -899,6 +1061,7 @@ export default function App() {
 
     return () => {
       delete win.memoraImportMedia;
+      delete win.memoraImportVideo;
     };
   }, [loaded, user, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
 
@@ -1009,7 +1172,7 @@ export default function App() {
               className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="h-4 w-4" />
-              Add Photos
+              Add Media
             </button>
           </div>
         </div>
@@ -1049,7 +1212,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              aria-label="Add photos"
+              aria-label="Add photos or videos"
               className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />

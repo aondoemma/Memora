@@ -27,13 +27,24 @@ function sanitizeFilename(title: string, mimeType: string, index?: number): stri
 }
 
 async function photoToShareFile(photo: PhotoRecord, index?: number): Promise<File> {
-  if (photo.mediaType === "video" && photo.videoBlobId) {
-    const videoBlob = await getVideoBlob(photo.videoBlobId);
-    if (!videoBlob) {
-      throw new Error(`Could not load video "${photo.title}" from this device.`);
+  if (photo.mediaType === "video") {
+    if (photo.nativeVideoUrl) {
+      const response = await fetch(photo.nativeVideoUrl);
+      if (!response.ok) {
+        throw new Error(`Could not load video "${photo.title}" from this device.`);
+      }
+      const videoBlob = await response.blob();
+      const mime = videoBlob.type || photo.mimeType || "video/mp4";
+      return new File([videoBlob], sanitizeFilename(photo.title, mime, index), { type: mime });
     }
-    const mime = videoBlob.type || photo.mimeType || "video/mp4";
-    return new File([videoBlob], sanitizeFilename(photo.title, mime, index), { type: mime });
+    if (photo.videoBlobId) {
+      const videoBlob = await getVideoBlob(photo.videoBlobId);
+      if (!videoBlob) {
+        throw new Error(`Could not load video "${photo.title}" from this device.`);
+      }
+      const mime = videoBlob.type || photo.mimeType || "video/mp4";
+      return new File([videoBlob], sanitizeFilename(photo.title, mime, index), { type: mime });
+    }
   }
   const response = await fetch(photo.src);
   if (!response.ok) {

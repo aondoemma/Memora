@@ -33,7 +33,24 @@ interface PhotosViewProps {
   onShowToast?: (message: string) => void;
 }
 
-type LibraryFilter = "all" | "favorites" | "unindexed";
+type LibraryFilter = "all" | "videos" | "favorites" | "unindexed";
+
+function formatMediaBreakdown(items: PhotoRecord[]): string {
+  let photosCount = 0;
+  let videosCount = 0;
+  for (const item of items) {
+    if (item.mediaType === "video") videosCount += 1;
+    else photosCount += 1;
+  }
+  const parts: string[] = [];
+  if (photosCount > 0 || videosCount === 0) {
+    parts.push(`${photosCount} ${photosCount === 1 ? "photo" : "photos"}`);
+  }
+  if (videosCount > 0) {
+    parts.push(`${videosCount} ${videosCount === 1 ? "video" : "videos"}`);
+  }
+  return parts.join(" · ");
+}
 
 export function PhotosView({
   photos,
@@ -77,17 +94,20 @@ export function PhotosView({
   );
 
   const filteredPhotos = useMemo(() => {
+    if (filter === "videos") return photos.filter((p) => p.mediaType === "video");
     if (filter === "favorites") return photos.filter((p) => p.favorite);
     if (filter === "unindexed") return photos.filter((p) => !p.analyzed);
     return photos;
   }, [photos, filter]);
+
+  const summaryBreakdown = useMemo(() => formatMediaBreakdown(photos), [photos]);
 
   const grouped = useMemo(() => {
     const sorted = [...filteredPhotos].sort((a, b) =>
       b.dateTaken.localeCompare(a.dateTaken) || b.uploadedAt - a.uploadedAt
     );
     if (!settings.showDateHeaders) {
-      return [["All Photos", sorted] as [string, PhotoRecord[]]];
+      return [["All Media", sorted] as [string, PhotoRecord[]]];
     }
     const map = new Map<string, PhotoRecord[]>();
     for (const photo of sorted) {
@@ -132,10 +152,10 @@ export function PhotosView({
           <Upload className="h-6 w-6" />
         </div>
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
-          Your photo library is empty
+          Your library is empty
         </h1>
         <p className="mt-2 text-sm text-zinc-500 leading-relaxed">
-          Add photos from your device and Memora will group them by scene so you can search by what is inside each picture.
+          Add photos or videos from your device and Memora will keep them together here and group them by scene.
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -144,7 +164,7 @@ export function PhotosView({
             className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Upload className="h-4 w-4" />
-            Add Photos
+            Add Media
           </button>
           <button
             type="button"
@@ -163,10 +183,10 @@ export function PhotosView({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-900">
-            Photos
+            All
           </h1>
           <p className="mt-1 text-sm text-zinc-500 tabular-nums">
-            {photos.length} {photos.length === 1 ? "photo" : "photos"}
+            {summaryBreakdown}
             <span aria-hidden="true"> · </span>
             {favoriteCount} {favoriteCount === 1 ? "favorite" : "favorites"}
             {unindexedCount > 0 && (
@@ -179,11 +199,11 @@ export function PhotosView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-xl bg-zinc-200/70 p-1">
+          <div className="inline-flex max-w-full items-center overflow-x-auto rounded-xl bg-zinc-200/70 p-1">
             <button
               type="button"
               onClick={() => setFilter("all")}
-              className={`min-h-[36px] rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] rounded-lg px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 filter === "all"
                   ? "bg-white text-zinc-900 shadow-xs"
                   : "text-zinc-600 hover:text-zinc-900"
@@ -193,8 +213,19 @@ export function PhotosView({
             </button>
             <button
               type="button"
+              onClick={() => setFilter("videos")}
+              className={`min-h-[36px] rounded-lg px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                filter === "videos"
+                  ? "bg-white text-zinc-900 shadow-xs"
+                  : "text-zinc-600 hover:text-zinc-900"
+              }`}
+            >
+              Videos
+            </button>
+            <button
+              type="button"
               onClick={() => setFilter("favorites")}
-              className={`min-h-[36px] rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] rounded-lg px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 filter === "favorites"
                   ? "bg-white text-zinc-900 shadow-xs"
                   : "text-zinc-600 hover:text-zinc-900"
@@ -206,7 +237,7 @@ export function PhotosView({
               <button
                 type="button"
                 onClick={() => setFilter("unindexed")}
-                className={`min-h-[36px] rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] rounded-lg px-2.5 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   filter === "unindexed"
                     ? "bg-white text-zinc-900 shadow-xs"
                     : "text-zinc-600 hover:text-zinc-900"
@@ -348,7 +379,7 @@ export function PhotosView({
 
           {showAlbumMenu && selectedArray.length > 0 && (
             <div className="mt-3 border-t border-zinc-200 pt-3">
-              <p className="mb-2 text-xs font-medium text-zinc-500">Add selected photos to an album</p>
+              <p className="mb-2 text-xs font-medium text-zinc-500">Add selected items to an album</p>
               <div className="flex flex-wrap gap-2">
                 {albums.map((album) => (
                   <button
@@ -390,20 +421,38 @@ export function PhotosView({
       {filteredPhotos.length === 0 ? (
         <div className="rounded-2xl border border-zinc-200 bg-white px-6 py-14 text-center">
           <p className="text-sm font-medium text-zinc-900">
-            No {filter === "favorites" ? "favorite" : "unindexed"} photos yet
+            {filter === "videos"
+              ? "No videos yet"
+              : filter === "favorites"
+                ? "No favorites yet"
+                : "No unindexed items yet"}
           </p>
           <p className="mt-1 text-xs text-zinc-500">
-            {filter === "favorites"
-              ? "Tap the heart on any photo to keep it close."
-              : "All of your photos have been indexed by scene."}
+            {filter === "videos"
+              ? "Videos you add appear here right alongside your photos in All."
+              : filter === "favorites"
+                ? "Tap the heart on any photo or video to keep it close."
+                : "All of your photos and videos have been indexed by scene."}
           </p>
-          <button
-            type="button"
-            onClick={() => setFilter("all")}
-            className="mt-4 min-h-[40px] rounded-xl bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer"
-          >
-            Show all photos
-          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {filter === "videos" && (
+              <button
+                type="button"
+                onClick={onOpenUpload}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Add Video
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="min-h-[40px] rounded-xl bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer"
+            >
+              Show all
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-8">
@@ -415,7 +464,7 @@ export function PhotosView({
                     {heading}
                   </h2>
                   <span className="text-xs text-zinc-500 tabular-nums">
-                    {items.length} {items.length === 1 ? "photo" : "photos"}
+                    {formatMediaBreakdown(items)}
                   </span>
                 </div>
               )}

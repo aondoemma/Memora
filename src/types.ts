@@ -78,6 +78,7 @@ export interface PhotoRecord {
   mediaType?: "photo" | "video";
   duration?: number;
   videoBlobId?: string;
+  nativeVideoUrl?: string;
   videoEdits?: VideoEditSettings;
 }
 

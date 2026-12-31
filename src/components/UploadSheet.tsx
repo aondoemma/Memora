@@ -29,6 +29,17 @@ interface UploadItem {
   detail: string;
 }
 
+const VIDEO_EXT_RE = /\.(mp4|mov|webm|mkv|3gp|m4v|avi)$/i;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|heic|heif|gif|bmp|avif)$/i;
+
+function isVideoFile(file: File): boolean {
+  return file.type.startsWith("video/") || VIDEO_EXT_RE.test(file.name);
+}
+
+function isImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || (!file.type && IMAGE_EXT_RE.test(file.name));
+}
+
 export function UploadSheet({
   open,
   autoIndex = true,
@@ -52,7 +63,7 @@ export function UploadSheet({
     try {
       const today = new Date().toISOString().slice(0, 10);
 
-      if (file.type.startsWith("video/")) {
+      if (isVideoFile(file)) {
         if (file.size > 150 * 1024 * 1024) {
           throw new Error("Video exceeds 150 MB local storage limit.");
         }
@@ -228,9 +239,7 @@ export function UploadSheet({
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter(
-      (f) => f.type.startsWith("image/") || f.type.startsWith("video/")
-    );
+    const files = Array.from(fileList).filter((f) => isImageFile(f) || isVideoFile(f));
     if (files.length === 0) return;
 
     const items = files.map((file) => ({
@@ -244,7 +253,7 @@ export function UploadSheet({
         name: file.name,
         preview: "",
         status: "processing" as const,
-        detail: "Preparing photo...",
+        detail: isVideoFile(file) ? "Preparing video..." : "Preparing photo...",
       })),
       ...prev,
     ]);
@@ -358,7 +367,7 @@ export function UploadSheet({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,video/*"
+              accept="image/*,video/*,.mp4,.mov,.webm,.mkv,.3gp,.m4v"
               multiple
               onChange={(e) => void handleFiles(e.target.files)}
               className="hidden"

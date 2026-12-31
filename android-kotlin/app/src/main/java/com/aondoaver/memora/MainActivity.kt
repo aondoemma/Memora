@@ -8,11 +8,13 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.AssetFileDescriptor
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +23,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -28,6 +31,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -46,6 +50,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.UUID
@@ -60,6 +65,7 @@ class MainActivity : AppCompatActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var mediaObserver: ContentObserver? = null
+    private var videoObserver: ContentObserver? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingSharedUris = ConcurrentLinkedQueue<Uri>()
@@ -75,14 +81,19 @@ class MainActivity : AppCompatActivity() {
 
     private val appHost = "memora-k4ft.onrender.com"
     private val appUrl = "https://$appHost"
+    private val videoStreamPrefix = "/__memora_media__/video/"
     private val prefs by lazy { getSharedPreferences("memora_auto_save", Context.MODE_PRIVATE) }
 
     private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted || hasAnyMediaPermission()) {
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (hasAnyImagePermission()) {
             startMediaWatcher()
             scanAndQueueNewImages()
+        }
+        if (hasAnyVideoPermission()) {
+            startVideoWatcher()
+            scanAndQueueVideos()
         }
     }
 
@@ -184,6 +195,22 @@ class MainActivity : AppCompatActivity() {
         wv.addJavascriptInterface(MemoraJsBridge(), "MemoraNative")
 
         wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url ?: return super.shouldInterceptRequest(view, request)
+                val host = uri.host?.lowercase() ?: ""
+                val path = uri.encodedPath ?: ""
+                if (uri.scheme == "https" && host == appHost && path.startsWith(videoStreamPrefix)) {
+                    val mediaId = path.removePrefix(videoStreamPrefix).toLongOrNull()
+                    if (mediaId != null && mediaId > 0L) {
+                        return serveLocalVideo(mediaId, request)
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -479,18 +506,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requiredMediaPermission(): String {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private fun requiredMediaPermissions(): Array<String> {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun hasAnyImagePermission(): Boolean {
+        val primaryPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_IMAGES
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
+        if (ContextCompat.checkSelfPermission(this, primaryPerm) == PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            false
+        }
     }
 
-    private fun hasAnyMediaPermission(): Boolean {
-        val primary = ContextCompat.checkSelfPermission(this, requiredMediaPermission()) ==
-            PackageManager.PERMISSION_GRANTED
-        if (primary) return true
+    private fun hasAnyVideoPermission(): Boolean {
+        val primaryPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(this, primaryPerm) == PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ContextCompat.checkSelfPermission(
                 this,
@@ -502,11 +560,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensureMediaPermission() {
-        if (hasAnyMediaPermission()) {
+        val imgOk = hasAnyImagePermission()
+        val vidOk = hasAnyVideoPermission()
+        if (imgOk) {
             startMediaWatcher()
             scanAndQueueNewImages()
-        } else {
-            runCatching { permissionLauncher.launch(requiredMediaPermission()) }
+        }
+        if (vidOk) {
+            startVideoWatcher()
+            scanAndQueueVideos()
+        }
+        val missing = requiredMediaPermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+        }
+        val shouldRequestFull = missing.any {
+            it == Manifest.permission.READ_MEDIA_IMAGES ||
+                it == Manifest.permission.READ_MEDIA_VIDEO ||
+                it == Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (!imgOk || !vidOk || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shouldRequestFull)) {
+            if (missing.isNotEmpty() && !(imgOk && vidOk)) {
+                runCatching { permissionLauncher.launch(requiredMediaPermissions()) }
+            }
         }
     }
 
@@ -527,6 +602,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startVideoWatcher() {
+        if (videoObserver != null) return
+        runCatching {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    scanAndQueueVideos()
+                }
+            }
+            contentResolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            videoObserver = observer
+        }
+    }
+
     private fun isWatchedFolder(relativePath: String, displayName: String): String? {
         val lowerPath = relativePath.lowercase()
         val lowerName = displayName.lowercase()
@@ -538,8 +630,129 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resolveVideoFolder(relativePath: String, displayName: String): String {
+        val lowerPath = relativePath.lowercase()
+        val lowerName = displayName.lowercase()
+        return when {
+            lowerPath.contains("screen") || lowerName.startsWith("screen") -> "screen recordings"
+            lowerPath.contains("whatsapp") -> "whatsapp"
+            lowerPath.contains("download") -> "downloads"
+            lowerPath.contains("camera") || lowerPath.contains("dcim") -> "camera"
+            lowerPath.contains("movies") -> "movies"
+            else -> "videos"
+        }
+    }
+
+    private fun isHiddenOrTrashed(relativePath: String, displayName: String): Boolean {
+        val lowerPath = relativePath.lowercase()
+        val lowerName = displayName.lowercase()
+        return lowerName.startsWith(".") ||
+            lowerPath.contains(".trash") ||
+            lowerPath.contains(".cache") ||
+            lowerPath.contains("/cache/")
+    }
+
+    private fun serveLocalVideo(mediaId: Long, request: WebResourceRequest): WebResourceResponse? {
+        return try {
+            val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, mediaId)
+            val mimeType = contentResolver.getType(uri)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+            val afd = contentResolver.openAssetFileDescriptor(uri, "r") ?: return null
+            val totalLength = afd.length
+            val rangeHeader = request.requestHeaders?.entries
+                ?.firstOrNull { it.key.equals("range", ignoreCase = true) }
+                ?.value
+
+            val headers = mutableMapOf(
+                "Accept-Ranges" to "bytes",
+                "Cache-Control" to "private, max-age=3600"
+            )
+
+            if (rangeHeader != null && totalLength > 0L) {
+                val match = Regex("bytes=(\\d*)-(\\d*)").find(rangeHeader.trim())
+                if (match != null) {
+                    val startStr = match.groupValues[1]
+                    val endStr = match.groupValues[2]
+                    val start = startStr.toLongOrNull() ?: 0L
+                    val rawEnd = endStr.toLongOrNull() ?: (totalLength - 1L)
+                    if (start in 0 until totalLength) {
+                        val end = rawEnd.coerceAtLeast(start).coerceAtMost(totalLength - 1L)
+                        val contentLength = end - start + 1L
+                        val rawStream = afd.createInputStream()
+                        skipFully(rawStream, start)
+                        headers["Content-Range"] = "bytes $start-$end/$totalLength"
+                        headers["Content-Length"] = contentLength.toString()
+                        return WebResourceResponse(
+                            mimeType,
+                            null,
+                            206,
+                            "Partial Content",
+                            headers,
+                            BoundedAfdInputStream(rawStream, afd, contentLength)
+                        )
+                    }
+                }
+            }
+
+            val rawStream = afd.createInputStream()
+            if (totalLength > 0L) {
+                headers["Content-Length"] = totalLength.toString()
+            }
+            WebResourceResponse(
+                mimeType,
+                null,
+                200,
+                "OK",
+                headers,
+                BoundedAfdInputStream(rawStream, afd, if (totalLength > 0L) totalLength else Long.MAX_VALUE)
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun skipFully(stream: InputStream, bytesToSkip: Long) {
+        var remaining = bytesToSkip
+        val scratch = ByteArray(8192)
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val read = stream.read(scratch, 0, remaining.coerceAtMost(scratch.size.toLong()).toInt())
+                if (read <= 0) break
+                remaining -= read.toLong()
+            }
+        }
+    }
+
+    private class BoundedAfdInputStream(
+        private val delegate: InputStream,
+        private val afd: AssetFileDescriptor,
+        private var remaining: Long
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = delegate.read()
+            if (b != -1) remaining -= 1L
+            return b
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = length.toLong().coerceAtMost(remaining).toInt()
+            val count = delegate.read(buffer, offset, toRead)
+            if (count > 0) remaining -= count.toLong()
+            return count
+        }
+
+        override fun close() {
+            runCatching { delegate.close() }
+            runCatching { afd.close() }
+        }
+    }
+
     private fun scanAndQueueNewImages() {
-        if (!webBridgeReady || !hasAnyMediaPermission()) return
+        if (!webBridgeReady || !hasAnyImagePermission()) return
 
         runCatching {
             ioExecutor.execute {
@@ -606,6 +819,218 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun scanAndQueueVideos() {
+        if (!webBridgeReady || !hasAnyVideoPermission()) return
+
+        runCatching {
+            ioExecutor.execute {
+                runCatching {
+                    val synced = prefs.getStringSet("synced_video_ids", emptySet())?.toSet() ?: emptySet()
+                    val cutoffSec = prefs.getLong("video_baseline_sec", 0L)
+                    val isInitialScan = cutoffSec == 0L
+                    val scanStartSec = System.currentTimeMillis() / 1000L
+
+                    val projection = buildList {
+                        add(MediaStore.Video.Media._ID)
+                        add(MediaStore.Video.Media.DISPLAY_NAME)
+                        add(MediaStore.Video.Media.MIME_TYPE)
+                        add(MediaStore.Video.Media.DATE_ADDED)
+                        add(MediaStore.Video.Media.SIZE)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            add(MediaStore.Video.Media.RELATIVE_PATH)
+                            add(MediaStore.Video.Media.DURATION)
+                            add(MediaStore.MediaColumns.IS_PENDING)
+                        }
+                    }.toTypedArray()
+
+                    val selection = if (isInitialScan) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            "${MediaStore.Video.Media.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+                        } else {
+                            "${MediaStore.Video.Media.SIZE} > 0"
+                        }
+                    } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            "${MediaStore.Video.Media.DATE_ADDED} >= ? AND ${MediaStore.Video.Media.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+                        } else {
+                            "${MediaStore.Video.Media.DATE_ADDED} >= ? AND ${MediaStore.Video.Media.SIZE} > 0"
+                        }
+                    }
+                    val selectionArgs = if (isInitialScan) null else arrayOf(cutoffSec.toString())
+                    val sortOrder = if (isInitialScan) {
+                        "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                    } else {
+                        "${MediaStore.Video.Media.DATE_ADDED} ASC"
+                    }
+                    val maxItems = if (isInitialScan) 40 else 25
+
+                    contentResolver.query(
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        selection,
+                        selectionArgs,
+                        sortOrder
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                        val mimeCol = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                        val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+                        val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+                        val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                        } else -1
+                        val durCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+                        } else -1
+
+                        var count = 0
+                        while (cursor.moveToNext() && count < maxItems) {
+                            val mediaId = cursor.getLong(idCol)
+                            val sourceKey = "msv-$mediaId"
+                            if (synced.contains(sourceKey)) continue
+
+                            val name = cursor.getString(nameCol) ?: "video-$mediaId.mp4"
+                            val relPath = if (relCol >= 0) cursor.getString(relCol) ?: "" else ""
+                            if (isHiddenOrTrashed(relPath, name)) continue
+
+                            val mimeType = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
+                                ?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+                            val dateSec = cursor.getLong(dateCol)
+                            val fileSize = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                            val durationMsFromStore = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                mediaId
+                            )
+
+                            val meta = extractVideoPosterAndMeta(uri, durationMsFromStore) ?: continue
+                            val folder = resolveVideoFolder(relPath, name)
+                            val payload = JSONObject().apply {
+                                put("sourceKey", sourceKey)
+                                put("mediaId", mediaId)
+                                put("name", name)
+                                put("mimeType", mimeType)
+                                put("streamUrl", "$appUrl$videoStreamPrefix$mediaId")
+                                put("posterBase64", meta.posterBase64)
+                                put("width", meta.width)
+                                put("height", meta.height)
+                                put("durationSec", meta.durationMs / 1000.0)
+                                put("fileSize", fileSize)
+                                put("folder", folder)
+                                put("takenAt", if (dateSec > 0L) dateSec * 1000L else System.currentTimeMillis())
+                                put("isNew", !isInitialScan)
+                            }
+                            mainHandler.post {
+                                runCatching {
+                                    webView?.evaluateJavascript(
+                                        "window.memoraImportVideo && window.memoraImportVideo($payload);",
+                                        null
+                                    )
+                                }
+                            }
+                            count += 1
+                        }
+                    }
+
+                    if (isInitialScan) {
+                        prefs.edit().putLong("video_baseline_sec", scanStartSec).apply()
+                    }
+                }
+            }
+        }
+    }
+
+    private data class VideoPosterMeta(
+        val posterBase64: String,
+        val width: Int,
+        val height: Int,
+        val durationMs: Long
+    )
+
+    private fun extractVideoPosterAndMeta(
+        uri: Uri,
+        durationMsHint: Long,
+        maxDim: Int = 640
+    ): VideoPosterMeta? {
+        var width = 640
+        var height = 360
+        var durationMs = durationMsHint.coerceAtLeast(0L)
+        var bitmap: Bitmap? = null
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rawW > 0 && rawH > 0) {
+                if (rot == 90 || rot == 270) {
+                    width = rawH
+                    height = rawW
+                } else {
+                    width = rawW
+                    height = rawH
+                }
+            }
+            if (durationMs <= 0L) {
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            }
+            val frameTimeUs = if (durationMs > 600L) (durationMs * 100L).coerceAtMost(500_000L) else 0L
+            bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                runCatching {
+                    retriever.getScaledFrameAtTime(
+                        frameTimeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        maxDim,
+                        maxDim
+                    )
+                }.getOrNull()
+            } else {
+                runCatching {
+                    retriever.getFrameAtTime(frameTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull()
+            }
+        } catch (_: Throwable) {
+            // Fall through to ContentResolver thumbnail fallback
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        if (bitmap == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            bitmap = runCatching { contentResolver.loadThumbnail(uri, Size(maxDim, maxDim), null) }.getOrNull()
+        }
+        val frame = bitmap ?: return null
+
+        return try {
+            val scaled = if (frame.width > maxDim || frame.height > maxDim) {
+                val ratio = maxDim.toFloat() / maxOf(frame.width, frame.height).toFloat()
+                val sw = (frame.width * ratio).toInt().coerceAtLeast(1)
+                val sh = (frame.height * ratio).toInt().coerceAtLeast(1)
+                val s = Bitmap.createScaledBitmap(frame, sw, sh, true)
+                if (s != frame) frame.recycle()
+                s
+            } else {
+                frame
+            }
+            if (width <= 0 || height <= 0) {
+                width = scaled.width
+                height = scaled.height
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            scaled.recycle()
+            VideoPosterMeta(
+                posterBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP),
+                width = width,
+                height = height,
+                durationMs = durationMs
+            )
+        } catch (_: Throwable) {
+            runCatching { frame.recycle() }
+            null
         }
     }
 
@@ -688,6 +1113,7 @@ class MainActivity : AppCompatActivity() {
             flushPendingAuthTokens()
             flushPendingSharedUris()
             scanAndQueueNewImages()
+            scanAndQueueVideos()
         }
 
         @JavascriptInterface
@@ -699,6 +1125,16 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit().putStringSet("synced_ids", existing).apply()
             }
         }
+
+        @JavascriptInterface
+        fun onVideoImported(sourceKey: String, ok: Boolean) {
+            if (!ok || !sourceKey.startsWith("msv-")) return
+            runCatching {
+                val existing = prefs.getStringSet("synced_video_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                existing.add(sourceKey)
+                prefs.edit().putStringSet("synced_video_ids", existing).apply()
+            }
+        }
     }
 
     override fun onResume() {
@@ -706,11 +1142,13 @@ class MainActivity : AppCompatActivity() {
         flushPendingAuthTokens()
         flushPendingSharedUris()
         scanAndQueueNewImages()
+        scanAndQueueVideos()
     }
 
     override fun onDestroy() {
         runCatching {
             mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
+            videoObserver?.let { contentResolver.unregisterContentObserver(it) }
             ioExecutor.shutdown()
         }
         super.onDestroy()

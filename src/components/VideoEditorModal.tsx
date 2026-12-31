@@ -75,6 +75,11 @@ export function VideoEditorModal({
     let url = "";
     let mounted = true;
     const load = async () => {
+      if (photo.nativeVideoUrl) {
+        setVideoUrl(photo.nativeVideoUrl);
+        setLoading(false);
+        return;
+      }
       if (!photo.videoBlobId) {
         setError("Video file is missing from this device.");
         setLoading(false);
@@ -97,7 +102,7 @@ export function VideoEditorModal({
       mounted = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [photo.videoBlobId]);
+  }, [photo.videoBlobId, photo.nativeVideoUrl]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -154,12 +159,25 @@ export function VideoEditorModal({
   };
 
   const handleExport = async () => {
-    if (!blob || exporting) return;
+    if (exporting) return;
+    let sourceBlob = blob;
+    if (!sourceBlob && photo.nativeVideoUrl) {
+      try {
+        const res = await fetch(photo.nativeVideoUrl);
+        if (!res.ok) throw new Error("Could not read video from device.");
+        sourceBlob = await res.blob();
+        setBlob(sourceBlob);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not load video for export.");
+        return;
+      }
+    }
+    if (!sourceBlob) return;
     setExporting(true);
     setExportProgress(0);
     setError(null);
     try {
-      const exported = await exportEditedVideo(blob, edits, setExportProgress);
+      const exported = await exportEditedVideo(sourceBlob, edits, setExportProgress);
       const url = URL.createObjectURL(exported);
       const link = document.createElement("a");
       link.href = url;
@@ -204,7 +222,7 @@ export function VideoEditorModal({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={!blob || exporting}
+            disabled={(!blob && !photo.nativeVideoUrl) || exporting}
             onClick={() => void handleExport()}
             className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >

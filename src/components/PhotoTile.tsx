@@ -29,8 +29,9 @@ export function PhotoTile({
   const [imgError, setImgError] = useState(false);
 
   const isTallScreenshot =
-    (photo.width > 0 && photo.height > 0 && photo.height / photo.width >= 1.5) ||
-    /\bscreenshot\b/i.test(photo.title);
+    photo.mediaType !== "video" &&
+    ((photo.width > 0 && photo.height > 0 && photo.height / photo.width >= 1.5) ||
+      /\bscreenshot\b/i.test(photo.title));
 
   const handleClick = () => {
     if (selectMode && onToggleSelect) {
