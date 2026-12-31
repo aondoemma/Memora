@@ -24,7 +24,12 @@ import {
   updateCloudPhotoFavorite,
   updateCloudPhotoScene,
 } from "./lib/cloudSync";
-import { imageSrcToAnalysisBase64 } from "./lib/imageUtils";
+import {
+  cleanTitleFromFilename,
+  imageSrcToAnalysisBase64,
+  processUploadedFile,
+} from "./lib/imageUtils";
+import { consumeSharedImages } from "./lib/shareIntake";
 import {
   deleteAlbumById,
   deletePhotosByIds,
@@ -292,7 +297,7 @@ export default function App() {
     (photo: PhotoRecord) => {
       setPhotos((prev) => [photo, ...prev]);
       void savePhoto(photo);
-      if (canCloudSync && user) {
+      if (canCloudSync && user && photo.mediaType !== "video") {
         const createPromise = createCloudPhotoWithBlob(
           user.uid,
           photo,
@@ -315,7 +320,7 @@ export default function App() {
       setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       void savePhoto(updated);
 
-      if (canCloudSync && user && previous) {
+      if (canCloudSync && user && previous && updated.mediaType !== "video") {
         const favoriteChanged = previous.favorite !== updated.favorite;
         const albumsChanged =
           previous.albumIds.join("|") !== updated.albumIds.join("|");
@@ -623,6 +628,110 @@ export default function App() {
     [handleReanalyzePhoto, showToast]
   );
 
+  // Auto-import and auto-save any images shared into Memora from Android Share Sheet
+  const importingSharedRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || !user) return;
+    const drainIncoming = async () => {
+      if (importingSharedRef.current) return;
+      const params = new URLSearchParams(window.location.search);
+      const sharedParam = params.get("shared");
+      if (!sharedParam) return;
+
+      importingSharedRef.current = true;
+      try {
+        // Remove ?shared=... immediately so reloads don't re-trigger
+        params.delete("shared");
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", nextUrl);
+
+        if (sharedParam === "error") {
+          showToast("Could not import shared image.");
+          return;
+        }
+
+        const incoming = await consumeSharedImages();
+        if (incoming.length === 0) return;
+
+        const today = new Date().toISOString().slice(0, 10);
+        const createdPhotos: PhotoRecord[] = [];
+        const analysisJobs: Array<{ photo: PhotoRecord; analysisDataUrl: string }> = [];
+
+        for (const item of incoming) {
+          try {
+            const processed = await processUploadedFile(item.file);
+            const id = `shared-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            const photo: PhotoRecord = {
+              id,
+              title: item.title?.trim() || cleanTitleFromFilename(item.file.name || "Shared Photo"),
+              src: processed.displayDataUrl,
+              thumbSrc: processed.thumbDataUrl,
+              mimeType: processed.mimeType,
+              width: processed.width,
+              height: processed.height,
+              fileSize: item.file.size,
+              sceneCategory: "Everyday",
+              sceneDescription: "Shared to Memora and saved automatically.",
+              tags: ["shared"],
+              mood: "calm",
+              timeOfDay: "midday",
+              setting: "indoor",
+              dominantColor: processed.dominantColor,
+              favorite: false,
+              albumIds: [],
+              dateTaken: today,
+              uploadedAt: Date.now(),
+              analyzed: false,
+            };
+            handlePhotoAdded(photo);
+            createdPhotos.push(photo);
+            if (settings.autoIndexOnUpload) {
+              analysisJobs.push({ photo, analysisDataUrl: processed.analysisDataUrl });
+            }
+          } catch (err) {
+            console.error("Failed to process shared image:", err);
+          }
+        }
+
+        if (createdPhotos.length > 0) {
+          setActiveTab("photos");
+          showToast(
+            createdPhotos.length === 1
+              ? "Auto-saved shared photo to Memora"
+              : `Auto-saved ${createdPhotos.length} shared photos to Memora`
+          );
+        }
+
+        for (const job of analysisJobs) {
+          try {
+            const { imageBase64, mimeType } = await imageSrcToAnalysisBase64(job.analysisDataUrl);
+            const result = await analyzePhotoScene(imageBase64, mimeType);
+            handleUpdatePhoto({
+              ...job.photo,
+              title: result.title || job.photo.title,
+              sceneCategory: result.sceneCategory,
+              sceneDescription: result.sceneDescription,
+              tags: result.tags,
+              mood: result.mood,
+              timeOfDay: result.timeOfDay,
+              setting: result.setting,
+              dominantColor: result.dominantColor,
+              analyzed: true,
+              analysisError: undefined,
+            });
+          } catch (err) {
+            console.warn("Shared image background indexing failed:", err);
+          }
+        }
+      } finally {
+        importingSharedRef.current = false;
+      }
+    };
+
+    void drainIncoming();
+  }, [loaded, user, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
+
   const handleSearchWithPrompt = useCallback((prompt: string) => {
     setPendingSearchQuery(prompt);
     setActiveTab("search");
@@ -635,12 +744,27 @@ export default function App() {
     showToast("Sample photo roll loaded");
   }, [showToast]);
 
-  // Brief boot screen while auth state initializes
+  // Native-style splash screen while auth state initializes (matches index.html splash)
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#F7F7F8] flex flex-col items-center justify-center gap-3">
-        <BrandLogo size={42} />
-        <p className="text-xs font-medium text-zinc-500">Loading Memora...</p>
+      <div
+        role="status"
+        aria-label="Opening Memora"
+        className="fixed inset-0 bg-[#F7F7F8] dark:bg-[#0B0D12] flex flex-col items-center justify-center pt-safe pb-safe"
+      >
+        <div className="flex flex-col items-center gap-4">
+          <div className="rounded-[16px] shadow-[0_12px_32px_rgba(17,17,20,0.12)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.55)]">
+            <BrandLogo size={72} />
+          </div>
+          <p className="font-display text-[22px] font-bold tracking-[-0.025em] text-zinc-900">
+            Memora
+          </p>
+        </div>
+        <div className="fixed inset-x-0 bottom-[max(env(safe-area-inset-bottom,0px),48px)] flex justify-center">
+          <div className="relative h-[3px] w-28 overflow-hidden rounded-full bg-black/12 dark:bg-white/15">
+            <span className="splash-progress-bar bg-[#111114] dark:bg-[#F4F4F6]" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -679,7 +803,7 @@ export default function App() {
                 >
                   {label}
                   {active && (
-                    <span className="absolute inset-x-0 -bottom-[19px] h-[2px] bg-current" />
+                    <span className="absolute inset-x-0 -bottom-[19px] h-[2px] bg-blue-600" />
                   )}
                 </button>
               );
@@ -712,7 +836,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-[#111114] px-4 text-sm font-medium text-white hover:bg-[#27272A] dark:bg-[#F4F4F6] dark:text-[#0B0D12] dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="h-4 w-4" />
               Add Photos
@@ -756,7 +880,7 @@ export default function App() {
               type="button"
               onClick={() => setUploadOpen(true)}
               aria-label="Add photos"
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#111114] px-3 text-xs font-medium text-white hover:bg-[#27272A] dark:bg-[#F4F4F6] dark:text-[#0B0D12] dark:hover:bg-white cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />
               Add
@@ -791,6 +915,7 @@ export default function App() {
                 onOpenUpload={() => setUploadOpen(true)}
                 onRestoreSamples={handleRestoreSamples}
                 onCreateAlbumAndAdd={(name, ids) => handleCreateAlbum(name, "", ids)}
+                onShowToast={showToast}
               />
             )}
 
@@ -858,13 +983,10 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                  active ? "text-zinc-900" : "text-zinc-500 hover:text-zinc-800"
+                className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  active ? "text-blue-600" : "text-zinc-500"
                 }`}
               >
-                {active && (
-                  <span className="absolute top-0 h-[2px] w-7 rounded-full bg-current" />
-                )}
                 <Icon className="h-[20px] w-[20px]" strokeWidth={active ? 2.25 : 1.75} />
                 <span className="text-[10.5px] font-medium tracking-tight">{label}</span>
               </button>
@@ -915,6 +1037,8 @@ export default function App() {
         onUpdatePhoto={handleUpdatePhoto}
         onDeletePhoto={(id) => handleDeleteMany([id])}
         onReanalyzePhoto={handleReanalyzePhoto}
+        onAddPhotoCopy={handlePhotoAdded}
+        onShowToast={showToast}
       />
 
       <OfflineIndicator />

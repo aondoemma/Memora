@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, Heart, Image as ImageIcon } from "lucide-react";
+import { Check, Heart, Image as ImageIcon, Play } from "lucide-react";
+import { formatDuration } from "../lib/videoUtils";
 import type { PhotoRecord } from "../types";
 
 interface PhotoTileProps {
@@ -99,6 +100,13 @@ export function PhotoTile({
             <span className="text-xs font-medium leading-tight line-clamp-2 opacity-95">
               {photo.title}
             </span>
+          </div>
+        )}
+
+        {photo.mediaType === "video" && (
+          <div className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-xs tabular-nums">
+            <Play className="h-2.5 w-2.5 fill-white" />
+            {formatDuration(photo.duration)}
           </div>
         )}
 

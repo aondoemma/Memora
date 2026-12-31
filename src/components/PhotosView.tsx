@@ -5,6 +5,8 @@ import {
   Heart,
   LayoutGrid,
   Grid3X3,
+  Loader2,
+  Share2,
   Trash2,
   Upload,
   X,
@@ -13,6 +15,7 @@ import {
 import type { AlbumRecord, PhotoRecord } from "../types";
 import { useSettings } from "../contexts/SettingsContext";
 import { formatMonthHeading } from "../lib/imageUtils";
+import { sharePhotosNative } from "../lib/shareUtils";
 import { PhotoTile } from "./PhotoTile";
 
 interface PhotosViewProps {
@@ -27,6 +30,7 @@ interface PhotosViewProps {
   onOpenUpload: () => void;
   onRestoreSamples: () => void;
   onCreateAlbumAndAdd: (name: string, photoIds: string[]) => void;
+  onShowToast?: (message: string) => void;
 }
 
 type LibraryFilter = "all" | "favorites" | "unindexed";
@@ -43,6 +47,7 @@ export function PhotosView({
   onOpenUpload,
   onRestoreSamples,
   onCreateAlbumAndAdd,
+  onShowToast,
 }: PhotosViewProps) {
   const { settings } = useSettings();
   const [filter, setFilter] = useState<LibraryFilter>("all");
@@ -59,6 +64,7 @@ export function PhotosView({
   const [showAlbumMenu, setShowAlbumMenu] = useState(false);
   const [newAlbumName, setNewAlbumName] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   const unindexedCount = useMemo(
     () => photos.filter((p) => !p.analyzed).length,
@@ -258,6 +264,30 @@ export function PhotosView({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={selectedArray.length === 0 || sharing}
+                onClick={async () => {
+                  const chosen = photos.filter((p) => selectedIds.has(p.id));
+                  if (chosen.length === 0) return;
+                  setSharing(true);
+                  try {
+                    const res = await sharePhotosNative(chosen);
+                    if (res.message && onShowToast) onShowToast(res.message);
+                    if (res.status === "shared" || res.status === "downloaded") exitSelect();
+                  } finally {
+                    setSharing(false);
+                  }
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-200 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {sharing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5" />
+                )}
+                Share
+              </button>
               <button
                 type="button"
                 disabled={selectedArray.length === 0}

@@ -485,7 +485,9 @@ export async function syncLocalLibraryToCloud(
   }
 
   let uploadedPhotos = 0;
-  const pendingPhotos = localPhotos.filter((p) => !cloudPhotoIds.has(safeId(p.id)));
+  const pendingPhotos = localPhotos.filter(
+    (p) => p.mediaType !== "video" && !cloudPhotoIds.has(safeId(p.id))
+  );
   for (let i = 0; i < pendingPhotos.length; i += 1) {
     const photo = pendingPhotos[i];
     onProgress?.(`Syncing photo ${i + 1} of ${pendingPhotos.length}...`);

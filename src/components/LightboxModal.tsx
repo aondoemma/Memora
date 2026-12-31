@@ -10,18 +10,25 @@ import {
   Minimize2,
   RefreshCw,
   RotateCcw,
+  Share2,
+  SlidersHorizontal,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { formatFileSize, formatPhotoDate } from "../lib/imageUtils";
+import { sharePhotosNative } from "../lib/shareUtils";
+import { getVideoBlob } from "../lib/storage";
+import { buildVideoCssFilter, formatDuration } from "../lib/videoUtils";
 import {
   ALL_SCENE_CATEGORIES,
   type AlbumRecord,
   type PhotoRecord,
   type SceneCategory,
 } from "../types";
+import { ImageEditorModal } from "./ImageEditorModal";
+import { VideoEditorModal } from "./VideoEditorModal";
 
 interface LightboxModalProps {
   photo: PhotoRecord | null;
@@ -33,6 +40,8 @@ interface LightboxModalProps {
   onUpdatePhoto: (photo: PhotoRecord) => void;
   onDeletePhoto: (id: string) => void;
   onReanalyzePhoto: (photo: PhotoRecord) => Promise<void>;
+  onAddPhotoCopy?: (copy: PhotoRecord) => void;
+  onShowToast?: (message: string) => void;
 }
 
 const MIN_SCALE = 1;
@@ -52,12 +61,18 @@ export function LightboxModal({
   onUpdatePhoto,
   onDeletePhoto,
   onReanalyzePhoto,
+  onAddPhotoCopy,
+  onShowToast,
 }: LightboxModalProps) {
   const [showInfo, setShowInfo] = useState(true);
   const [chromeHidden, setChromeHidden] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reanalyzing, setReanalyzing] = useState(false);
   const [reanalyzeError, setReanalyzeError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const videoElRef = useRef<HTMLVideoElement>(null);
 
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -85,7 +100,24 @@ export function LightboxModal({
     setReanalyzeError(null);
     setScale(1);
     setOffset({ x: 0, y: 0 });
+    setEditorOpen(false);
   }, [photo?.id]);
+
+  useEffect(() => {
+    let url = "";
+    let mounted = true;
+    setVideoUrl(null);
+    if (!photo || photo.mediaType !== "video" || !photo.videoBlobId) return;
+    getVideoBlob(photo.videoBlobId).then((blob) => {
+      if (!mounted || !blob) return;
+      url = URL.createObjectURL(blob);
+      setVideoUrl(url);
+    });
+    return () => {
+      mounted = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [photo?.id, photo?.mediaType, photo?.videoBlobId]);
 
   useEffect(() => {
     return () => {
@@ -202,7 +234,24 @@ export function LightboxModal({
     }
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
+    if (photo.mediaType === "video" && photo.videoBlobId) {
+      const blob = await getVideoBlob(photo.videoBlobId);
+      if (!blob) {
+        onShowToast?.("Video file is not available on this device.");
+        return;
+      }
+      const ext = blob.type.includes("webm") ? "webm" : "mp4";
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${photo.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "video"}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
+      return;
+    }
     const link = document.createElement("a");
     link.href = photo.src;
     link.download = `${
@@ -211,6 +260,19 @@ export function LightboxModal({
     document.body.appendChild(link);
     link.click();
     link.remove();
+  };
+
+  const handleShare = async () => {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      const result = await sharePhotosNative([photo]);
+      if (result.message && onShowToast) {
+        onShowToast(result.message);
+      }
+    } finally {
+      setSharing(false);
+    }
   };
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -373,20 +435,43 @@ export function LightboxModal({
               </button>
               <button
                 type="button"
-                onClick={handleDownload}
-                aria-label="Download photo"
+                onClick={() => setEditorOpen(true)}
+                aria-label={photo.mediaType === "video" ? "Edit video" : "Edit photo"}
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white/95 hover:bg-white/15 cursor-pointer"
+              >
+                <SlidersHorizontal className="h-4.5 w-4.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleShare}
+                disabled={sharing}
+                aria-label="Share photo"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white/95 hover:bg-white/15 disabled:opacity-50 cursor-pointer"
+              >
+                {sharing ? (
+                  <Loader2 className="h-4.5 w-4.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-5 w-5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownload()}
+                aria-label="Download media"
                 className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white/95 hover:bg-white/15 cursor-pointer"
               >
                 <Download className="h-5 w-5" />
               </button>
-              <button
-                type="button"
-                onClick={() => setChromeHidden(true)}
-                aria-label="View full screen"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white/95 hover:bg-white/15 cursor-pointer"
-              >
-                <Maximize2 className="h-4.5 w-4.5" />
-              </button>
+              {photo.mediaType !== "video" && (
+                <button
+                  type="button"
+                  onClick={() => setChromeHidden(true)}
+                  aria-label="View full screen"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white/95 hover:bg-white/15 cursor-pointer"
+                >
+                  <Maximize2 className="h-4.5 w-4.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowInfo((v) => !v)}
@@ -415,16 +500,18 @@ export function LightboxModal({
 
         <div
           ref={stageRef}
-          onWheel={handleWheel}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          className={`relative flex flex-1 items-center justify-center overflow-hidden min-h-0 select-none touch-none ${
-            scale > 1 ? (isDragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"
-          } ${chromeHidden ? "p-0" : "px-3 pt-14 pb-16"}`}
+          onWheel={photo.mediaType === "video" ? undefined : handleWheel}
+          onPointerDown={photo.mediaType === "video" ? undefined : handlePointerDown}
+          onPointerMove={photo.mediaType === "video" ? undefined : handlePointerMove}
+          onPointerUp={photo.mediaType === "video" ? undefined : handlePointerUp}
+          onTouchStart={photo.mediaType === "video" ? undefined : handleTouchStart}
+          onTouchMove={photo.mediaType === "video" ? undefined : handleTouchMove}
+          onTouchEnd={photo.mediaType === "video" ? undefined : handleTouchEnd}
+          className={`relative flex flex-1 items-center justify-center overflow-hidden min-h-0 select-none ${
+            photo.mediaType === "video"
+              ? "px-3 pt-16 pb-6"
+              : `${scale > 1 ? (isDragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"} touch-none ${chromeHidden ? "p-0" : "px-3 pt-14 pb-16"}`
+          }`}
         >
           {!chromeHidden && hasPrev && scale === 1 && (
             <button
@@ -440,17 +527,76 @@ export function LightboxModal({
             </button>
           )}
 
-          <img
-            src={photo.src}
-            alt={photo.sceneDescription || photo.title}
-            draggable={false}
-            referrerPolicy="no-referrer"
-            style={{
-              transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-              transition: isDragging ? "none" : "transform 160ms cubic-bezier(0.16, 1, 0.3, 1)",
-            }}
-            className="max-h-full max-w-full object-contain will-change-transform"
-          />
+          {photo.mediaType === "video" ? (
+            videoUrl ? (
+              <div className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl bg-black">
+                <video
+                  ref={videoElRef}
+                  src={videoUrl}
+                  controls
+                  playsInline
+                  muted={photo.videoEdits?.muted ?? false}
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    if (photo.videoEdits?.playbackRate) {
+                      v.playbackRate = photo.videoEdits.playbackRate;
+                    }
+                    if (photo.videoEdits?.trimStart) {
+                      v.currentTime = photo.videoEdits.trimStart;
+                    }
+                  }}
+                  onTimeUpdate={(e) => {
+                    const v = e.currentTarget;
+                    const end = photo.videoEdits?.trimEnd;
+                    if (end && end > 0 && v.currentTime >= end) {
+                      v.currentTime = photo.videoEdits?.trimStart || 0;
+                    }
+                  }}
+                  style={{
+                    filter: buildVideoCssFilter(photo.videoEdits),
+                    transform: photo.videoEdits
+                      ? `rotate(${photo.videoEdits.rotation}deg)${photo.videoEdits.flipH ? " scaleX(-1)" : ""}`
+                      : undefined,
+                  }}
+                  className="max-h-[75vh] max-w-full object-contain"
+                />
+                {photo.videoEdits?.captionText?.trim() && (
+                  <div
+                    style={{
+                      color: photo.videoEdits.captionColor || "#FFFFFF",
+                      fontSize: `${Math.max(14, Math.round((photo.videoEdits.captionSize || 28) * 0.72))}px`,
+                    }}
+                    className={`pointer-events-none absolute inset-x-4 text-center font-bold drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] ${
+                      photo.videoEdits.captionPosition === "top"
+                        ? "top-4"
+                        : photo.videoEdits.captionPosition === "center"
+                          ? "top-1/2 -translate-y-1/2"
+                          : "bottom-14"
+                    }`}
+                  >
+                    {photo.videoEdits.captionText}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-3 text-white/70">
+                <Loader2 className="h-6 w-6 animate-spin" />
+                <span className="text-xs">Loading video ({formatDuration(photo.duration)})...</span>
+              </div>
+            )
+          ) : (
+            <img
+              src={photo.src}
+              alt={photo.sceneDescription || photo.title}
+              draggable={false}
+              referrerPolicy="no-referrer"
+              style={{
+                transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+                transition: isDragging ? "none" : "transform 160ms cubic-bezier(0.16, 1, 0.3, 1)",
+              }}
+              className="max-h-full max-w-full object-contain will-change-transform"
+            />
+          )}
 
           {!chromeHidden && hasNext && scale === 1 && (
             <button
@@ -468,7 +614,7 @@ export function LightboxModal({
         </div>
 
         {/* Zoom & fullscreen toolbar */}
-        {!chromeHidden && (
+        {!chromeHidden && photo.mediaType !== "video" && (
           <div className="pointer-events-none absolute bottom-3 inset-x-0 z-20 flex justify-center px-3">
             <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-black/65 border border-white/15 px-2 py-1 text-white">
               <button
@@ -676,6 +822,33 @@ export function LightboxModal({
           </div>
         </aside>
       )}
+      {editorOpen &&
+        (photo.mediaType === "video" ? (
+          <VideoEditorModal
+            photo={photo}
+            onClose={() => setEditorOpen(false)}
+            onSave={(updated) => onUpdatePhoto(updated)}
+            onShowToast={onShowToast}
+          />
+        ) : (
+          <ImageEditorModal
+            photo={photo}
+            onClose={() => setEditorOpen(false)}
+            onSaveReplace={(updated) => {
+              onUpdatePhoto(updated);
+              onShowToast?.("Photo edits saved");
+            }}
+            onSaveCopy={(copy) => {
+              if (onAddPhotoCopy) {
+                onAddPhotoCopy(copy);
+                onSelectPhoto(copy);
+              } else {
+                onUpdatePhoto(copy);
+              }
+              onShowToast?.("Saved edited copy to Memora");
+            }}
+          />
+        ))}
     </div>
   );
 }

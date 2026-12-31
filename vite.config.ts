@@ -19,13 +19,29 @@ export default defineConfig(() => {
           short_name: 'Memora',
           description:
             'Smart mobile photo library with AI scene tagging, smart album generation, voice memory search, and a 3D gallery.',
-          theme_color: '#FFFFFF',
+          theme_color: '#2563EB',
           background_color: '#F7F7F8',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
           categories: ['photography', 'utilities', 'productivity'],
+          share_target: {
+            action: '/api/share-target',
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+              files: [
+                {
+                  name: 'images',
+                  accept: ['image/*'],
+                },
+              ],
+            },
+          },
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -48,6 +64,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-share.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/\.well-known\//, /^\/api\//],

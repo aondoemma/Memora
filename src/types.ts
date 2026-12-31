@@ -35,6 +35,23 @@ export const ALL_SCENE_CATEGORIES: SceneCategory[] = [
   "Everyday",
 ];
 
+export interface VideoEditSettings {
+  trimStart: number;
+  trimEnd: number;
+  playbackRate: number;
+  muted: boolean;
+  rotation: 0 | 90 | 180 | 270;
+  flipH: boolean;
+  filter: "original" | "vivid" | "warm" | "cool" | "bw" | "vintage" | "cinema";
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  captionText: string;
+  captionColor: string;
+  captionPosition: "top" | "center" | "bottom";
+  captionSize: number;
+}
+
 export interface PhotoRecord {
   id: string;
   title: string;
@@ -58,6 +75,10 @@ export interface PhotoRecord {
   isSample?: boolean;
   analyzed: boolean;
   analysisError?: string;
+  mediaType?: "photo" | "video";
+  duration?: number;
+  videoBlobId?: string;
+  videoEdits?: VideoEditSettings;
 }
 
 export interface AlbumRecord {

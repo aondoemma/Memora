@@ -91,6 +91,11 @@ app.get("/.well-known/assetlinks.json", (_req, res) => {
   res.sendFile(filePath);
 });
 
+// Fallback if Android Share Target POST reaches Express before the service worker activates
+app.post("/api/share-target", (_req, res) => {
+  res.redirect(303, "/?shared=error");
+});
+
 app.post("/api/analyze-photo", async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {

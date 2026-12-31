@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { analyzePhotoScene } from "../lib/api";
 import { cleanTitleFromFilename, processUploadedFile } from "../lib/imageUtils";
+import { saveVideoBlob } from "../lib/storage";
+import { extractVideoMetadataAndPoster, formatDuration } from "../lib/videoUtils";
 import type { PhotoRecord } from "../types";
 
 interface UploadSheetProps {
@@ -48,8 +50,91 @@ export function UploadSheet({
 
   const processOneFile = async (id: string, file: File) => {
     try {
-      const processed = await processUploadedFile(file);
       const today = new Date().toISOString().slice(0, 10);
+
+      if (file.type.startsWith("video/")) {
+        if (file.size > 150 * 1024 * 1024) {
+          throw new Error("Video exceeds 150 MB local storage limit.");
+        }
+        const meta = await extractVideoMetadataAndPoster(file);
+        const videoId = `video-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+        await saveVideoBlob(videoId, file);
+
+        const baseRecord: PhotoRecord = {
+          id: videoId,
+          title: cleanTitleFromFilename(file.name),
+          src: meta.posterDataUrl,
+          thumbSrc: meta.posterDataUrl,
+          mimeType: meta.mimeType,
+          width: meta.width,
+          height: meta.height,
+          fileSize: file.size,
+          sceneCategory: "Everyday",
+          sceneDescription: `Video clip (${formatDuration(meta.duration)}) saved locally on this device.`,
+          tags: ["video"],
+          mood: "calm",
+          timeOfDay: "midday",
+          setting: "outdoor",
+          dominantColor: meta.dominantColor,
+          favorite: false,
+          albumIds: [],
+          dateTaken: file.lastModified
+            ? new Date(file.lastModified).toISOString().slice(0, 10)
+            : today,
+          uploadedAt: Date.now(),
+          analyzed: false,
+          mediaType: "video",
+          duration: meta.duration,
+          videoBlobId: videoId,
+        };
+
+        onPhotoAdded(baseRecord);
+
+        if (!autoIndex) {
+          updateItem(id, {
+            preview: meta.posterDataUrl,
+            status: "done",
+            detail: `Video saved (${formatDuration(meta.duration)})`,
+          });
+          return;
+        }
+
+        updateItem(id, {
+          preview: meta.posterDataUrl,
+          status: "indexing",
+          detail: `Video saved (${formatDuration(meta.duration)}) · Tagging scene...`,
+        });
+
+        try {
+          const base64 = meta.analysisDataUrl.slice(meta.analysisDataUrl.indexOf(",") + 1);
+          const analysis = await analyzePhotoScene(base64, "image/jpeg");
+          const indexed: PhotoRecord = {
+            ...baseRecord,
+            title: analysis.title,
+            sceneCategory: analysis.sceneCategory,
+            sceneDescription: analysis.sceneDescription,
+            tags: Array.from(new Set(["video", ...analysis.tags])).slice(0, 14),
+            mood: analysis.mood,
+            timeOfDay: analysis.timeOfDay,
+            setting: analysis.setting,
+            dominantColor: analysis.dominantColor || baseRecord.dominantColor,
+            analyzed: true,
+          };
+          onPhotoUpdated?.(indexed);
+          updateItem(id, {
+            status: "done",
+            detail: `Video filed under ${analysis.sceneCategory}`,
+          });
+        } catch {
+          updateItem(id, {
+            status: "done",
+            detail: `Video saved locally (${formatDuration(meta.duration)})`,
+          });
+        }
+        return;
+      }
+
+      const processed = await processUploadedFile(file);
 
       const baseRecord: PhotoRecord = {
         id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
@@ -74,6 +159,7 @@ export function UploadSheet({
           : today,
         uploadedAt: Date.now(),
         analyzed: false,
+        mediaType: "photo",
       };
 
       // Add immediately so the photo appears in the library without waiting for AI tagging
@@ -135,14 +221,16 @@ export function UploadSheet({
     } catch (err) {
       updateItem(id, {
         status: "error",
-        detail: err instanceof Error ? err.message : "Could not process image file.",
+        detail: err instanceof Error ? err.message : "Could not process media file.",
       });
     }
   };
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
+    const files = Array.from(fileList).filter(
+      (f) => f.type.startsWith("image/") || f.type.startsWith("video/")
+    );
     if (files.length === 0) return;
 
     const items = files.map((file) => ({
@@ -207,9 +295,9 @@ export function UploadSheet({
 
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5">
           <div>
-            <h2 className="text-base font-semibold text-zinc-900">Add Photos</h2>
+            <h2 className="text-base font-semibold text-zinc-900">Add Photos & Videos</h2>
             <p className="text-xs text-zinc-500">
-              Photos appear immediately while scenes tag quickly in parallel.
+              Photos sync to cloud; videos save locally for instant playback and editing.
             </p>
           </div>
           <button
@@ -242,10 +330,10 @@ export function UploadSheet({
           >
             <Upload className="mx-auto mb-3 h-6 w-6 text-zinc-600" />
             <p className="text-sm font-medium text-zinc-900">
-              Drop photos here or pick from your library
+              Drop photos or videos here to add them
             </p>
             <p className="mt-1 text-xs text-zinc-500">
-              Supports JPG, PNG, and WebP. Multiple photos tag in parallel.
+              Supports JPG, PNG, WebP, MP4, and WebM.
             </p>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
@@ -255,7 +343,7 @@ export function UploadSheet({
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Upload className="h-4 w-4" />
-                Choose Photos
+                Choose Media
               </button>
               <button
                 type="button"
@@ -270,7 +358,7 @@ export function UploadSheet({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,video/*"
               multiple
               onChange={(e) => void handleFiles(e.target.files)}
               className="hidden"

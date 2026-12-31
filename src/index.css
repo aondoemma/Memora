@@ -230,6 +230,24 @@ html.dark .hover\:bg-zinc-800:hover {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+@keyframes memoraSplashSlide {
+  0% {
+    left: -45%;
+  }
+  100% {
+    left: 105%;
+  }
+}
+
+.splash-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 42%;
+  border-radius: 9999px;
+  animation: memoraSplashSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

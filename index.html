@@ -9,7 +9,7 @@
     <meta property="og:description" content="Smart mobile photo library with AI scene tagging, smart album generation, voice memory search, Google Search context, and an interactive 3D gallery." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#FFFFFF" />
+    <meta name="theme-color" content="#2563EB" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -33,14 +33,113 @@
           if (dark) {
             document.documentElement.classList.add("dark");
             var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute("content", "#14171F");
+            if (meta) meta.setAttribute("content", "#0B0D12");
           }
         } catch (e) {}
       })();
     </script>
+    <style>
+      #app-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background-color: #F7F7F8;
+        color: #111114;
+        font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: env(safe-area-inset-top, 0px) 24px env(safe-area-inset-bottom, 0px);
+        z-index: 9999;
+      }
+      html.dark #app-splash {
+        background-color: #0B0D12;
+        color: #F4F4F6;
+      }
+      #app-splash .splash-center {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        animation: splashFadeIn 280ms ease-out both;
+      }
+      #app-splash .splash-icon {
+        width: 72px;
+        height: 72px;
+        border-radius: 16px;
+        box-shadow: 0 12px 32px rgba(17, 17, 20, 0.12);
+      }
+      html.dark #app-splash .splash-icon {
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      }
+      #app-splash .splash-wordmark {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        margin: 0;
+      }
+      #app-splash .splash-footer {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: max(env(safe-area-inset-bottom, 0px), 48px);
+        display: flex;
+        justify-content: center;
+      }
+      #app-splash .splash-track {
+        position: relative;
+        width: 112px;
+        height: 3px;
+        border-radius: 9999px;
+        overflow: hidden;
+        background-color: rgba(17, 17, 20, 0.12);
+      }
+      html.dark #app-splash .splash-track {
+        background-color: rgba(244, 244, 246, 0.16);
+      }
+      #app-splash .splash-bar {
+        position: absolute;
+        inset-block: 0;
+        width: 42%;
+        border-radius: 9999px;
+        background-color: #111114;
+        animation: splashSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      html.dark #app-splash .splash-bar {
+        background-color: #F4F4F6;
+      }
+      @keyframes splashFadeIn {
+        from { opacity: 0; transform: scale(0.95); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      @keyframes splashSlide {
+        0% { left: -45%; }
+        100% { left: 105%; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #app-splash .splash-center { animation: none; }
+        #app-splash .splash-bar { animation: none; left: 29%; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="app-splash" role="status" aria-label="Opening Memora">
+        <div class="splash-center">
+          <svg class="splash-icon" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+            <rect width="512" height="512" rx="116" fill="#2563EB" />
+            <rect x="132" y="96" width="248" height="200" rx="44" transform="rotate(-7 256 196)" fill="#93C5FD" opacity="0.65" />
+            <rect x="116" y="148" width="280" height="236" rx="48" fill="#FFFFFF" />
+            <path d="M116 322L198 242C206 234 218 234 226 242L284 298L326 258C334 250 346 250 354 258L396 298V336C396 362.51 374.51 384 348 384H164C137.49 384 116 362.51 116 336V322Z" fill="#1D4ED8" />
+            <circle cx="322" cy="212" r="24" fill="#FDE047" />
+          </svg>
+          <p class="splash-wordmark">Memora</p>
+        </div>
+        <div class="splash-footer">
+          <div class="splash-track"><span class="splash-bar"></span></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -2,10 +2,11 @@ import { SAMPLE_ALBUMS, SAMPLE_PHOTOS } from "../data/sampleLibrary";
 import type { AlbumRecord, PhotoRecord } from "../types";
 
 const DB_NAME = "lensroll_library_v1";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PHOTOS = "photos";
 const STORE_ALBUMS = "albums";
 const STORE_META = "meta";
+const STORE_VIDEOS = "videos";
 
 const RECENT_SEARCHES_KEY = "lensroll_recent_searches";
 
@@ -26,6 +27,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: "key" });
+      }
+      if (!db.objectStoreNames.contains(STORE_VIDEOS)) {
+        db.createObjectStore(STORE_VIDEOS, { keyPath: "id" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -138,15 +142,50 @@ export async function deletePhotosByIds(ids: string[]): Promise<void> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PHOTOS, "readwrite");
+      const tx = db.transaction([STORE_PHOTOS, STORE_VIDEOS], "readwrite");
       const store = tx.objectStore(STORE_PHOTOS);
-      for (const id of ids) store.delete(id);
+      const vStore = tx.objectStore(STORE_VIDEOS);
+      for (const id of ids) {
+        store.delete(id);
+        vStore.delete(id);
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
     db.close();
   } catch (err) {
     console.warn("Unable to delete photos:", err);
+  }
+}
+
+export async function saveVideoBlob(id: string, blob: Blob): Promise<void> {
+  const db = await openDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_VIDEOS, "readwrite");
+      tx.objectStore(STORE_VIDEOS).put({ id, blob });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function getVideoBlob(id: string): Promise<Blob | null> {
+  try {
+    const db = await openDb();
+    const result = await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_VIDEOS, "readonly");
+      const req = tx.objectStore(STORE_VIDEOS).get(id);
+      req.onsuccess = () => resolve(req.result?.blob instanceof Blob ? req.result.blob : null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return result;
+  } catch (err) {
+    console.warn("Unable to read video blob:", err);
+    return null;
   }
 }
 
@@ -187,9 +226,10 @@ export async function resetDemoLibrary(): Promise<{
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_PHOTOS, STORE_ALBUMS, STORE_META], "readwrite");
+      const tx = db.transaction([STORE_PHOTOS, STORE_ALBUMS, STORE_META, STORE_VIDEOS], "readwrite");
       tx.objectStore(STORE_PHOTOS).clear();
       tx.objectStore(STORE_ALBUMS).clear();
+      tx.objectStore(STORE_VIDEOS).clear();
       for (const p of SAMPLE_PHOTOS) tx.objectStore(STORE_PHOTOS).put(p);
       for (const a of SAMPLE_ALBUMS) tx.objectStore(STORE_ALBUMS).put(a);
       tx.objectStore(STORE_META).put({ key: "seeded_v1", value: true });
