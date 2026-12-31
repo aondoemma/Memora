@@ -2,6 +2,8 @@ package com.aondoaver.memora
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -32,7 +34,9 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -42,14 +46,16 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var rootContainer: FrameLayout
-    private lateinit var webView: WebView
-    private lateinit var offlineOverlay: LinearLayout
+    private var rootContainer: FrameLayout? = null
+    private var webView: WebView? = null
+    private var offlineOverlay: LinearLayout? = null
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var mediaObserver: ContentObserver? = null
@@ -67,7 +73,7 @@ class MainActivity : AppCompatActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
+        if (granted || hasAnyMediaPermission()) {
             startMediaWatcher()
             scanAndQueueNewImages()
         }
@@ -76,57 +82,90 @@ class MainActivity : AppCompatActivity() {
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.GetMultipleContents()
     ) { uris ->
-        filePathCallback?.onReceiveValue(uris.toTypedArray())
+        runCatching {
+            filePathCallback?.onReceiveValue(uris.toTypedArray())
+        }
         filePathCallback = null
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashRecorder()
         super.onCreate(savedInstanceState)
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val bgColor = Color.parseColor(if (isDark) "#0B0D12" else "#F7F7F8")
 
-        rootContainer = FrameLayout(this).apply {
+        // If the previous run crashed unexpectedly, show the exact reason cleanly
+        val lastCrash = prefs.getString("last_crash", null)
+        if (!lastCrash.isNullOrBlank()) {
+            prefs.edit().remove("last_crash").apply()
+            showErrorScreen("Memora stopped unexpectedly", lastCrash, isDark, canContinue = true)
+            return
+        }
+
+        try {
+            val container = FrameLayout(this).apply {
+                setBackgroundColor(bgColor)
+            }
+            rootContainer = container
+            setContentView(container)
+
+            // Apply system bar padding & icon contrast safely AFTER setContentView
+            runCatching {
+                ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
+                    val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    insets
+                }
+                WindowInsetsControllerCompat(window, container).apply {
+                    isAppearanceLightStatusBars = !isDark
+                    isAppearanceLightNavigationBars = !isDark
+                }
+            }
+
+            initWebApp(container, isDark, bgColor)
+        } catch (t: Throwable) {
+            showErrorScreen(
+                "Could not start Memora",
+                formatThrowable(t),
+                isDark,
+                canContinue = false
+            )
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun initWebApp(container: FrameLayout, isDark: Boolean, bgColor: Int) {
+        val wv = WebView(this).apply {
             setBackgroundColor(bgColor)
         }
+        val offline = buildOfflineOverlay(isDark)
 
-        // Respect Android 15 edge-to-edge system bars so logo and bottom nav never collide
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-        WindowInsetsControllerCompat(window, rootContainer).apply {
-            isAppearanceLightStatusBars = !isDark
-            isAppearanceLightNavigationBars = !isDark
-        }
+        webView = wv
+        offlineOverlay = offline
 
-        webView = WebView(this).apply {
-            setBackgroundColor(bgColor)
-        }
-        offlineOverlay = buildOfflineOverlay(isDark)
-
-        rootContainer.addView(
-            webView,
+        container.removeAllViews()
+        container.addView(
+            wv,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        rootContainer.addView(
-            offlineOverlay,
+        container.addView(
+            offline,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        setContentView(rootContainer)
 
-        webView.settings.apply {
+        wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            @Suppress("DEPRECATION")
             databaseEnabled = true
             allowFileAccess = false
             allowContentAccess = true
@@ -135,9 +174,9 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
-        webView.addJavascriptInterface(MemoraJsBridge(), "MemoraNative")
+        wv.addJavascriptInterface(MemoraJsBridge(), "MemoraNative")
 
-        webView.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -148,7 +187,7 @@ class MainActivity : AppCompatActivity() {
                     return false
                 }
                 if (uri.scheme == "http" || uri.scheme == "https") {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     return true
                 }
                 return false
@@ -156,8 +195,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                offlineOverlay.visibility = View.GONE
-                webView.visibility = View.VISIBLE
+                offlineOverlay?.visibility = View.GONE
+                webView?.visibility = View.VISIBLE
             }
 
             override fun onReceivedError(
@@ -168,29 +207,35 @@ class MainActivity : AppCompatActivity() {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     webBridgeReady = false
-                    webView.visibility = View.GONE
-                    offlineOverlay.visibility = View.VISIBLE
+                    webView?.visibility = View.GONE
+                    offlineOverlay?.visibility = View.VISIBLE
                 }
             }
         }
 
-        webView.webChromeClient = object : WebChromeClient() {
+        wv.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 view: WebView?,
                 callback: ValueCallback<Array<Uri>>?,
                 params: FileChooserParams?
             ): Boolean {
-                filePathCallback?.onReceiveValue(null)
-                filePathCallback = callback
-                fileChooserLauncher.launch("*/*")
-                return true
+                return try {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = callback
+                    fileChooserLauncher.launch("*/*")
+                    true
+                } catch (_: Throwable) {
+                    filePathCallback = null
+                    false
+                }
             }
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
+                val currentWeb = webView
+                if (currentWeb != null && currentWeb.canGoBack()) {
+                    currentWeb.goBack()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -198,15 +243,97 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        handleShareIntent(intent)
-        webView.loadUrl(appUrl)
-        ensureMediaPermission()
+        runCatching { handleShareIntent(intent) }
+        wv.loadUrl(appUrl)
+
+        // Delay permission request briefly so WebView renders first cleanly
+        container.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                runCatching { ensureMediaPermission() }
+            }
+        }, 700)
+    }
+
+    private fun installCrashRecorder() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                prefs.edit().putString("last_crash", formatThrowable(throwable).take(3000)).commit()
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun formatThrowable(t: Throwable): String {
+        val sw = StringWriter()
+        t.printStackTrace(PrintWriter(sw))
+        return sw.toString()
+    }
+
+    private fun showErrorScreen(
+        title: String,
+        details: String,
+        isDark: Boolean,
+        canContinue: Boolean
+    ) {
+        val bgColor = Color.parseColor(if (isDark) "#0B0D12" else "#F7F7F8")
+        val textColor = Color.parseColor(if (isDark) "#F3F4F6" else "#111114")
+        val subColor = Color.parseColor(if (isDark) "#9CA3AF" else "#4B5563")
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 96, 48, 64)
+            setBackgroundColor(bgColor)
+
+            addView(TextView(context).apply {
+                text = title
+                textSize = 20f
+                setTextColor(textColor)
+            })
+            addView(TextView(context).apply {
+                text = "Tap Copy Error and send it so we can fix it right away."
+                textSize = 13f
+                setTextColor(subColor)
+                setPadding(0, 12, 0, 24)
+            })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(Button(context).apply {
+                    text = "Copy Error"
+                    setBackgroundColor(Color.parseColor("#2563EB"))
+                    setTextColor(Color.WHITE)
+                    setOnClickListener {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Memora Error", details))
+                        Toast.makeText(context, "Error copied", Toast.LENGTH_SHORT).show()
+                    }
+                })
+                if (canContinue) {
+                    addView(Button(context).apply {
+                        text = "Open Memora"
+                        setOnClickListener {
+                            recreate()
+                        }
+                    })
+                }
+            })
+            addView(ScrollView(context).apply {
+                setPadding(0, 28, 0, 0)
+                addView(TextView(context).apply {
+                    text = details
+                    textSize = 11f
+                    setTextColor(subColor)
+                    setTextIsSelectable(true)
+                })
+            })
+        }
+        setContentView(layout)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleShareIntent(intent)
+        runCatching { handleShareIntent(intent) }
         flushPendingSharedUris()
     }
 
@@ -238,9 +365,9 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(Color.parseColor("#2563EB"))
                 setTextColor(Color.WHITE)
                 setOnClickListener {
-                    offlineOverlay.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
-                    webView.loadUrl(appUrl)
+                    offlineOverlay?.visibility = View.GONE
+                    webView?.visibility = View.VISIBLE
+                    webView?.loadUrl(appUrl)
                 }
             })
         }
@@ -275,19 +402,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun flushPendingSharedUris() {
         if (!webBridgeReady || pendingSharedUris.isEmpty()) return
-        ioExecutor.execute {
-            while (true) {
-                val uri = pendingSharedUris.poll() ?: break
-                val base64 = encodeImageScaled(uri) ?: continue
-                val name = resolveDisplayName(uri) ?: "shared-${System.currentTimeMillis()}.jpg"
-                val sourceKey = "share-${uri.hashCode()}-${System.currentTimeMillis()}"
-                sendPayloadToWeb(
-                    sourceKey = sourceKey,
-                    name = name,
-                    folder = "shared",
-                    takenAtMs = System.currentTimeMillis(),
-                    base64 = base64
-                )
+        runCatching {
+            ioExecutor.execute {
+                while (true) {
+                    val uri = pendingSharedUris.poll() ?: break
+                    val base64 = encodeImageScaled(uri) ?: continue
+                    val name = resolveDisplayName(uri) ?: "shared-${System.currentTimeMillis()}.jpg"
+                    val sourceKey = "share-${uri.hashCode()}-${System.currentTimeMillis()}"
+                    sendPayloadToWeb(
+                        sourceKey = sourceKey,
+                        name = name,
+                        folder = "shared",
+                        takenAtMs = System.currentTimeMillis(),
+                        base64 = base64
+                    )
+                }
             }
         }
     }
@@ -297,7 +426,7 @@ class MainActivity : AppCompatActivity() {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -310,28 +439,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasAnyMediaPermission(): Boolean {
+        val primary = ContextCompat.checkSelfPermission(this, requiredMediaPermission()) ==
+            PackageManager.PERMISSION_GRANTED
+        if (primary) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            false
+        }
+    }
+
     private fun ensureMediaPermission() {
-        val perm = requiredMediaPermission()
-        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+        if (hasAnyMediaPermission()) {
             startMediaWatcher()
             scanAndQueueNewImages()
         } else {
-            permissionLauncher.launch(perm)
+            runCatching { permissionLauncher.launch(requiredMediaPermission()) }
         }
     }
 
     private fun startMediaWatcher() {
         if (mediaObserver != null) return
-        mediaObserver = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                scanAndQueueNewImages()
+        runCatching {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    scanAndQueueNewImages()
+                }
             }
+            contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            mediaObserver = observer
         }
-        contentResolver.registerContentObserver(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            true,
-            mediaObserver!!
-        )
     }
 
     private fun isWatchedFolder(relativePath: String, displayName: String): String? {
@@ -346,66 +491,71 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scanAndQueueNewImages() {
-        if (!webBridgeReady) return
-        val perm = requiredMediaPermission()
-        if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) return
+        if (!webBridgeReady || !hasAnyMediaPermission()) return
 
-        ioExecutor.execute {
-            val synced = prefs.getStringSet("synced_ids", emptySet())?.toSet() ?: emptySet()
-            var cutoffSec = prefs.getLong("baseline_sec", 0L)
-            if (cutoffSec == 0L) {
-                cutoffSec = System.currentTimeMillis() / 1000L
-                prefs.edit().putLong("baseline_sec", cutoffSec).apply()
-                return@execute
-            }
+        runCatching {
+            ioExecutor.execute {
+                runCatching {
+                    val synced = prefs.getStringSet("synced_ids", emptySet())?.toSet() ?: emptySet()
+                    var cutoffSec = prefs.getLong("baseline_sec", 0L)
+                    if (cutoffSec == 0L) {
+                        cutoffSec = System.currentTimeMillis() / 1000L
+                        prefs.edit().putLong("baseline_sec", cutoffSec).apply()
+                        return@runCatching
+                    }
 
-            val projection = buildList {
-                add(MediaStore.Images.Media._ID)
-                add(MediaStore.Images.Media.DISPLAY_NAME)
-                add(MediaStore.Images.Media.DATE_ADDED)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    add(MediaStore.Images.Media.RELATIVE_PATH)
-                }
-            }.toTypedArray()
+                    val projection = buildList {
+                        add(MediaStore.Images.Media._ID)
+                        add(MediaStore.Images.Media.DISPLAY_NAME)
+                        add(MediaStore.Images.Media.DATE_ADDED)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            add(MediaStore.Images.Media.RELATIVE_PATH)
+                        }
+                    }.toTypedArray()
 
-            val selection = "${MediaStore.Images.Media.DATE_ADDED} >= ?"
-            val selectionArgs = arrayOf(cutoffSec.toString())
-            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} ASC"
+                    val selection = "${MediaStore.Images.Media.DATE_ADDED} >= ?"
+                    val selectionArgs = arrayOf(cutoffSec.toString())
+                    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} ASC"
 
-            contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                sortOrder
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-                val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
-                } else -1
+                    contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        selection,
+                        selectionArgs,
+                        sortOrder
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                        val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                        val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                        } else -1
 
-                while (cursor.moveToNext()) {
-                    val mediaId = cursor.getLong(idCol)
-                    val sourceKey = "ms-$mediaId"
-                    if (synced.contains(sourceKey)) continue
+                        while (cursor.moveToNext()) {
+                            val mediaId = cursor.getLong(idCol)
+                            val sourceKey = "ms-$mediaId"
+                            if (synced.contains(sourceKey)) continue
 
-                    val name = cursor.getString(nameCol) ?: "image-$mediaId.jpg"
-                    val dateSec = cursor.getLong(dateCol)
-                    val relPath = if (relCol >= 0) cursor.getString(relCol) ?: "" else ""
-                    val folder = isWatchedFolder(relPath, name) ?: continue
+                            val name = cursor.getString(nameCol) ?: "image-$mediaId.jpg"
+                            val dateSec = cursor.getLong(dateCol)
+                            val relPath = if (relCol >= 0) cursor.getString(relCol) ?: "" else ""
+                            val folder = isWatchedFolder(relPath, name) ?: continue
 
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
-                    val base64 = encodeImageScaled(uri) ?: continue
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                mediaId
+                            )
+                            val base64 = encodeImageScaled(uri) ?: continue
 
-                    sendPayloadToWeb(
-                        sourceKey = sourceKey,
-                        name = name,
-                        folder = folder,
-                        takenAtMs = dateSec * 1000L,
-                        base64 = base64
-                    )
+                            sendPayloadToWeb(
+                                sourceKey = sourceKey,
+                                name = name,
+                                folder = folder,
+                                takenAtMs = dateSec * 1000L,
+                                base64 = base64
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -427,10 +577,12 @@ class MainActivity : AppCompatActivity() {
             put("takenAt", takenAtMs)
         }
         mainHandler.post {
-            webView.evaluateJavascript(
-                "window.memoraImportMedia && window.memoraImportMedia($payload);",
-                null
-            )
+            runCatching {
+                webView?.evaluateJavascript(
+                    "window.memoraImportMedia && window.memoraImportMedia($payload);",
+                    null
+                )
+            }
         }
     }
 
@@ -453,7 +605,7 @@ class MainActivity : AppCompatActivity() {
             bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
             bitmap.recycle()
             Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -469,9 +621,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onMediaImported(sourceKey: String, ok: Boolean) {
             if (!ok || !sourceKey.startsWith("ms-")) return
-            val existing = prefs.getStringSet("synced_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-            existing.add(sourceKey)
-            prefs.edit().putStringSet("synced_ids", existing).apply()
+            runCatching {
+                val existing = prefs.getStringSet("synced_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                existing.add(sourceKey)
+                prefs.edit().putStringSet("synced_ids", existing).apply()
+            }
         }
     }
 
@@ -482,8 +636,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
-        ioExecutor.shutdown()
+        runCatching {
+            mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
+            ioExecutor.shutdown()
+        }
         super.onDestroy()
     }
 }
