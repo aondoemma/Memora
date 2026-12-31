@@ -399,6 +399,12 @@ export function SettingsModal({
               </h3>
               <div className="divide-y divide-zinc-200">
                 <ToggleRow
+                  label="Auto-save from device"
+                  description="Automatically add new screenshots, downloads, WhatsApp media, and videos"
+                  checked={settings.autoSaveDeviceMedia}
+                  onChange={(autoSaveDeviceMedia) => updateSettings({ autoSaveDeviceMedia })}
+                />
+                <ToggleRow
                   label="Auto-tag scenes on upload"
                   description="Analyze added photos right away for scene search"
                   checked={settings.autoIndexOnUpload}
@@ -548,7 +554,7 @@ export function SettingsModal({
                 <ChevronRight className="h-4 w-4 text-zinc-400" />
               </button>
               <p className="px-3 pt-2 text-xs text-zinc-500 tabular-nums">
-                Memora · Version 1.0.0 · {photos.length} photos · {albums.length} albums
+                Memora · Version 1.1.3 · {photos.length} items · {albums.length} albums
               </p>
             </section>
 

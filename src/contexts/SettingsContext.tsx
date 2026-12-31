@@ -14,6 +14,7 @@ export type CloudBackupQuality = "standard" | "compact";
 export interface AppSettings {
   theme: ThemePreference;
   defaultGridDensity: GridDensity;
+  autoSaveDeviceMedia: boolean;
   autoIndexOnUpload: boolean;
   autoCloudSync: boolean;
   cloudBackupQuality: CloudBackupQuality;
@@ -25,6 +26,7 @@ const STORAGE_KEY = "memora_settings_v1";
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
   defaultGridDensity: "spacious",
+  autoSaveDeviceMedia: true,
   autoIndexOnUpload: true,
   autoCloudSync: true,
   cloudBackupQuality: "standard",
@@ -45,6 +47,10 @@ function loadInitialSettings(): AppSettings {
         parsed.defaultGridDensity === "compact" || parsed.defaultGridDensity === "spacious"
           ? parsed.defaultGridDensity
           : DEFAULT_SETTINGS.defaultGridDensity,
+      autoSaveDeviceMedia:
+        typeof parsed.autoSaveDeviceMedia === "boolean"
+          ? parsed.autoSaveDeviceMedia
+          : DEFAULT_SETTINGS.autoSaveDeviceMedia,
       autoIndexOnUpload:
         typeof parsed.autoIndexOnUpload === "boolean"
           ? parsed.autoIndexOnUpload

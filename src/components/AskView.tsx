@@ -367,42 +367,44 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
   };
 
   return (
-    <section className="mx-auto flex max-w-3xl flex-col min-h-[calc(100vh-170px)] md:min-h-[calc(100vh-140px)] pb-4">
+    <section className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 min-h-[calc(100dvh-180px)] md:min-h-[calc(100dvh-148px)]">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b border-zinc-200/90 pb-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-900">
             Ask Memora
           </h1>
-          <p className="mt-1 text-sm text-zinc-500">
+          <p className="mt-1 text-sm text-zinc-500 leading-snug">
             Chat or speak with your memories — conversations save and index automatically.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-3 gap-2 sm:flex sm:items-center sm:shrink-0">
           <button
             type="button"
             onClick={() => setShowHistory((v) => !v)}
-            className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`min-h-[38px] min-w-0 inline-flex items-center justify-center gap-1 rounded-xl border px-2 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               showHistory
                 ? "border-blue-600 bg-blue-50 text-blue-700"
                 : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            <History className="h-3.5 w-3.5" />
-            History{threads.length > 0 ? ` (${threads.length})` : ""}
+            <History className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              History{threads.length > 0 ? ` (${threads.length})` : ""}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => setUseWebSearch((v) => !v)}
-            className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`min-h-[38px] min-w-0 inline-flex items-center justify-center gap-1 rounded-xl border px-2 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               useWebSearch
                 ? "border-blue-600 bg-blue-50 text-blue-700"
                 : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            <Globe className="h-3.5 w-3.5" />
-            Web Search
+            <Globe className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Web</span>
           </button>
 
           <button
@@ -414,28 +416,32 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
               setSpeakReplies((v) => !v);
             }}
             aria-label={speakReplies ? "Mute spoken replies" : "Read replies aloud"}
-            className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`min-h-[38px] min-w-0 inline-flex items-center justify-center gap-1 rounded-xl border px-2 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               speakReplies
                 ? "border-zinc-900 bg-zinc-900 text-white"
                 : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            {speakReplies ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            Voice Out
+            {speakReplies ? (
+              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">Voice</span>
           </button>
-
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={startNewChat}
-              aria-label="Start new conversation"
-              title="New chat"
-              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 cursor-pointer"
-            >
-              <MessageSquarePlus className="h-4 w-4" />
-            </button>
-          )}
         </div>
+
+        {messages.length > 0 && (
+          <button
+            type="button"
+            onClick={startNewChat}
+            aria-label="Start new conversation"
+            className="min-h-[38px] w-full sm:w-auto sm:min-w-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-50 cursor-pointer shrink-0"
+          >
+            <MessageSquarePlus className="h-4 w-4 shrink-0" />
+            <span className="sm:hidden">New chat</span>
+          </button>
+        )}
       </div>
 
       {showHistory && (
@@ -538,10 +544,10 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto py-5 space-y-5">
+      <div className="flex-1 min-w-0 space-y-5">
         {messages.length === 0 ? (
-          <div className="py-6 space-y-6">
-            <div className="flex flex-col items-center text-center space-y-3">
+          <div className="py-3 space-y-5">
+            <div className="flex flex-col items-center text-center space-y-2.5 px-2">
               <BrandLogo size={48} />
               <div className="max-w-md">
                 <h2 className="text-lg font-semibold tracking-tight text-zinc-900">
@@ -559,7 +565,7 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
                   key={q}
                   type="button"
                   onClick={() => void handleSend(q)}
-                  className="rounded-2xl border border-zinc-200 bg-white px-4 py-3.5 text-left text-sm text-zinc-800 hover:border-zinc-300 hover:bg-zinc-50 transition-colors cursor-pointer leading-snug"
+                  className="w-full min-w-0 rounded-2xl border border-zinc-200 bg-white px-4 py-3 text-left text-sm text-zinc-800 hover:border-zinc-300 hover:bg-zinc-50 transition-colors cursor-pointer leading-snug"
                 >
                   {q}
                 </button>
@@ -669,14 +675,14 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
           e.preventDefault();
           void handleSend();
         }}
-        className="sticky bottom-16 md:bottom-0 pt-2 bg-[#F7F7F8]"
+        className="mt-auto w-full min-w-0 pt-2 pb-1"
       >
-        <div className="flex items-center gap-2 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-sm focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
+        <div className="flex w-full min-w-0 items-center gap-1.5 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-sm focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
           <button
             type="button"
             onClick={toggleVoice}
             aria-label={listening ? "Stop voice input" : "Speak a question"}
-            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+            className={`h-11 w-11 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
               listening
                 ? "bg-red-600 text-white"
                 : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
@@ -689,20 +695,16 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={
-              listening
-                ? "Listening... speak now"
-                : "Ask about your photos or past chats..."
-            }
+            placeholder={listening ? "Listening..." : "Ask about your photos..."}
             aria-label="Message Memora assistant"
-            className="min-h-[44px] flex-1 bg-transparent px-1 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+            className="min-w-0 flex-1 h-11 bg-transparent px-1 text-[14px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
           />
 
           <button
             type="submit"
             disabled={!input.trim() || sending}
             aria-label="Send message"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            className="h-11 w-11 inline-flex items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
           >
             <ArrowUp className="h-5 w-5" />
           </button>

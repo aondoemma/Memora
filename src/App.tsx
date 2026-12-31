@@ -84,10 +84,29 @@ export default function App() {
 
   const photosRef = useRef<PhotoRecord[]>([]);
   const albumsRef = useRef<AlbumRecord[]>([]);
+  const autoSaveRef = useRef<boolean>(settings.autoSaveDeviceMedia);
   const pulledUidRef = useRef<string | null>(null);
   const pendingCreatesRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const canCloudSync = Boolean(user && user.emailVerified && settings.autoCloudSync);
+
+  useEffect(() => {
+    autoSaveRef.current = settings.autoSaveDeviceMedia;
+    const win = window as Window & {
+      MemoraNative?: {
+        setAutoSaveEnabled?: (enabled: boolean) => void;
+        onMediaReady?: () => void;
+      };
+    };
+    try {
+      win.MemoraNative?.setAutoSaveEnabled?.(settings.autoSaveDeviceMedia);
+      if (settings.autoSaveDeviceMedia && loaded && user) {
+        win.MemoraNative?.onMediaReady?.();
+      }
+    } catch {
+      // ignore older APK without setAutoSaveEnabled
+    }
+  }, [settings.autoSaveDeviceMedia, loaded, user]);
 
   useEffect(() => {
     photosRef.current = photos;
@@ -815,6 +834,10 @@ export default function App() {
       };
 
       try {
+        if (!autoSaveRef.current) {
+          notify(false);
+          return false;
+        }
         if (sourceKey && readImportedKeys().includes(sourceKey)) {
           notify(true);
           return true;
@@ -930,6 +953,10 @@ export default function App() {
       };
 
       try {
+        if (!autoSaveRef.current) {
+          notify(false);
+          return false;
+        }
         const mediaId = String(payload?.mediaId ?? "").trim();
         const streamUrl = typeof payload?.streamUrl === "string" ? payload.streamUrl.trim() : "";
         if (!mediaId || !streamUrl || !streamUrl.startsWith(window.location.origin)) {
@@ -1110,7 +1137,7 @@ export default function App() {
   const userInitial = (user.displayName ?? user.email ?? "M").slice(0, 1).toUpperCase();
 
   return (
-    <div className="min-h-screen bg-[#F7F7F8] text-zinc-900">
+    <div className="min-h-screen w-full overflow-x-clip bg-[#F7F7F8] text-zinc-900">
       {/* Desktop Top Bar: 3-zone contract */}
       <header className="hidden md:block sticky top-0 z-30 border-b border-zinc-200/80 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-6 px-6 lg:px-8">
@@ -1305,12 +1332,12 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (64px) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-zinc-200/90 bg-white/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-5 h-16">
+        <div className="grid grid-cols-5 min-h-[64px]">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
@@ -1318,12 +1345,14 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                className={`min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-2 cursor-pointer transition-colors ${
                   active ? "text-blue-600" : "text-zinc-500"
                 }`}
               >
-                <Icon className="h-[20px] w-[20px]" strokeWidth={active ? 2.25 : 1.75} />
-                <span className="text-[10.5px] font-medium tracking-tight">{label}</span>
+                <Icon className="h-[20px] w-[20px] shrink-0" strokeWidth={active ? 2.25 : 1.75} />
+                <span className="max-w-full truncate text-[10.5px] leading-tight font-medium tracking-tight">
+                  {label}
+                </span>
               </button>
             );
           })}
