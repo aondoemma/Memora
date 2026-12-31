@@ -204,7 +204,7 @@ export function AuthGateScreen() {
                     </button>
                   </div>
 
-                  {/* OAuth Provider: Google (Apple hidden until Apple Developer credentials are configured) */}
+                  {/* OAuth Provider: Google (uses native Chrome redirect bridge inside Android APK) */}
                   <div className="space-y-2.5">
                     <button
                       type="button"

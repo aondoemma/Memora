@@ -8,10 +8,12 @@ import {
 } from "react";
 import {
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -116,7 +118,81 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthNotice(null);
   }, []);
 
+  useEffect(() => {
+    type NativeAuthBridge = {
+      startGoogleSignIn?: () => void;
+      onAuthReady?: () => void;
+    };
+    const win = window as unknown as {
+      MemoraNative?: NativeAuthBridge;
+      memoraCompleteNativeGoogleAuth?: (payload: {
+        idToken?: string;
+        accessToken?: string;
+      }) => Promise<void>;
+    };
+
+    win.memoraCompleteNativeGoogleAuth = async (payload) => {
+      const idToken = typeof payload?.idToken === "string" && payload.idToken ? payload.idToken : null;
+      const accessToken =
+        typeof payload?.accessToken === "string" && payload.accessToken
+          ? payload.accessToken
+          : null;
+      if (!idToken && !accessToken) return;
+
+      setSigningIn(true);
+      setAuthMethod("google");
+      setAuthError(null);
+      setAuthNotice(null);
+      try {
+        const credential = GoogleAuthProvider.credential(idToken, accessToken);
+        const result = await signInWithCredential(auth, credential);
+        if (result.user.emailVerified) {
+          await ensureUserProfile(result.user);
+        }
+      } catch (err) {
+        setAuthError(formatAuthError(err, "Google Sign-In"));
+      } finally {
+        setSigningIn(false);
+        setAuthMethod(null);
+      }
+    };
+
+    try {
+      win.MemoraNative?.onAuthReady?.();
+    } catch {
+      // ignore
+    }
+
+    return () => {
+      delete win.memoraCompleteNativeGoogleAuth;
+    };
+  }, []);
+
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
+    const win =
+      typeof window !== "undefined"
+        ? (window as unknown as { MemoraNative?: { startGoogleSignIn?: () => void } })
+        : null;
+    if (win?.MemoraNative?.startGoogleSignIn) {
+      setAuthError(null);
+      setAuthNotice(null);
+      setSigningIn(true);
+      setAuthMethod("google");
+      try {
+        win.MemoraNative.startGoogleSignIn();
+        // Reset spinner after a few seconds in case the user cancels Chrome without returning
+        window.setTimeout(() => {
+          setSigningIn(false);
+          setAuthMethod(null);
+        }, 6000);
+      } catch {
+        setSigningIn(false);
+        setAuthMethod(null);
+        setAuthError("Could not open Google sign-in. Please try again.");
+      }
+      return null;
+    }
+
     setSigningIn(true);
     setAuthMethod("google");
     setAuthError(null);

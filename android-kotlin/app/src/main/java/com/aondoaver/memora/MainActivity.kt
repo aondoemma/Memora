@@ -48,6 +48,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 
@@ -65,6 +66,12 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var webBridgeReady = false
+
+    @Volatile
+    private var authBridgeReady = false
+
+    @Volatile
+    private var pendingAuthTokensJson: String? = null
 
     private val appHost = "memora-k4ft.onrender.com"
     private val appUrl = "https://$appHost"
@@ -243,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        runCatching { handleShareIntent(intent) }
+        runCatching { handleIncomingIntent(intent) }
         wv.loadUrl(appUrl)
 
         // Delay permission request briefly so WebView renders first cleanly
@@ -333,8 +340,49 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        runCatching { handleShareIntent(intent) }
+        runCatching { handleIncomingIntent(intent) }
+        flushPendingAuthTokens()
         flushPendingSharedUris()
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val data = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data != null && data.scheme == "memora" && data.host == "auth") {
+            val state = data.getQueryParameter("state") ?: ""
+            val expectedState = prefs.getString("pending_auth_state", null)
+            // Always verify the one-time nonce before accepting credentials
+            if (expectedState.isNullOrBlank() || state != expectedState) {
+                return
+            }
+            prefs.edit().remove("pending_auth_state").apply()
+
+            val idToken = data.getQueryParameter("idToken") ?: ""
+            val accessToken = data.getQueryParameter("accessToken") ?: ""
+            if (idToken.isBlank() && accessToken.isBlank()) return
+
+            pendingAuthTokensJson = JSONObject().apply {
+                if (idToken.isNotBlank()) put("idToken", idToken)
+                if (accessToken.isNotBlank()) put("accessToken", accessToken)
+            }.toString()
+            flushPendingAuthTokens()
+            return
+        }
+        handleShareIntent(intent)
+    }
+
+    private fun flushPendingAuthTokens() {
+        if (!authBridgeReady) return
+        val json = pendingAuthTokensJson ?: return
+        pendingAuthTokensJson = null
+        mainHandler.post {
+            runCatching {
+                webView?.evaluateJavascript(
+                    "window.memoraCompleteNativeGoogleAuth && window.memoraCompleteNativeGoogleAuth($json);",
+                    null
+                )
+            }
+        }
     }
 
     private fun buildOfflineOverlay(isDark: Boolean): LinearLayout {
@@ -612,8 +660,32 @@ class MainActivity : AppCompatActivity() {
 
     inner class MemoraJsBridge {
         @JavascriptInterface
+        fun startGoogleSignIn() {
+            val state = UUID.randomUUID().toString()
+            prefs.edit().putString("pending_auth_state", state).apply()
+            val authUri = Uri.parse("$appUrl/native-auth").buildUpon()
+                .appendQueryParameter("state", state)
+                .build()
+            mainHandler.post {
+                runCatching {
+                    val viewIntent = Intent(Intent.ACTION_VIEW, authUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(viewIntent)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onAuthReady() {
+            authBridgeReady = true
+            flushPendingAuthTokens()
+        }
+
+        @JavascriptInterface
         fun onMediaReady() {
             webBridgeReady = true
+            flushPendingAuthTokens()
             flushPendingSharedUris()
             scanAndQueueNewImages()
         }
@@ -631,6 +703,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        flushPendingAuthTokens()
         flushPendingSharedUris()
         scanAndQueueNewImages()
     }
