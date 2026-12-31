@@ -75,7 +75,7 @@ function parseJsonSafe<T>(text: string | undefined, fallback: T): T {
 const app = express();
 app.use(express.json({ limit: "15mb" }));
 
-// Explicitly serve Android Digital Asset Links (express.static ignores dotfiles by default)
+// Explicitly serve Android Digital Asset Links (express.static and sendFile ignore dotfiles by default)
 app.get("/.well-known/assetlinks.json", (_req, res) => {
   const candidates = [
     path.resolve(__dirname, "public", ".well-known", "assetlinks.json"),
@@ -86,9 +86,14 @@ app.get("/.well-known/assetlinks.json", (_req, res) => {
     res.status(404).json({ error: "assetlinks.json not found" });
     return;
   }
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=3600");
-  res.sendFile(filePath);
+  try {
+    const content = fs.readFileSync(filePath, "utf8");
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.status(200).send(content);
+  } catch {
+    res.status(500).json({ error: "Could not read assetlinks.json" });
+  }
 });
 
 // Fallback if Android Share Target POST reaches Express before the service worker activates
