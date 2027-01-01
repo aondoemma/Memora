@@ -29,7 +29,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSaveDeviceMedia: true,
   autoIndexOnUpload: true,
   autoCloudSync: true,
-  cloudBackupQuality: "standard",
+  cloudBackupQuality: "compact",
   showDateHeaders: true,
 };
 

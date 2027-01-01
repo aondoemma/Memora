@@ -5,11 +5,13 @@ import {
   FolderOpen,
   Layers,
   Loader2,
+  Lock,
   Plus,
   Trash2,
   X,
   Image as ImageIcon,
 } from "lucide-react";
+import { usePlan } from "../contexts/PlanContext";
 import { generateSmartAlbums } from "../lib/api";
 import type { AlbumRecord, PhotoRecord, SmartAlbumSuggestion } from "../types";
 import { PhotoTile } from "./PhotoTile";
@@ -48,6 +50,7 @@ export function AlbumsView({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
 
+  const { isPro, openProModal } = usePlan();
   const [generatingSmart, setGeneratingSmart] = useState(false);
   const [smartSuggestions, setSmartSuggestions] = useState<SmartAlbumSuggestion[]>([]);
   const [smartError, setSmartError] = useState<string | null>(null);
@@ -59,6 +62,10 @@ export function AlbumsView({
   }, [photos]);
 
   const handleGenerateSmart = async () => {
+    if (!isPro) {
+      openProModal("smart-albums");
+      return;
+    }
     if (photos.length < 2 || generatingSmart) return;
     setGeneratingSmart(true);
     setSmartError(null);
@@ -364,10 +371,17 @@ export function AlbumsView({
             >
               {generatingSmart ? (
                 <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-              ) : (
+              ) : isPro ? (
                 <Layers className="h-4 w-4 text-blue-600" />
+              ) : (
+                <Lock className="h-3.5 w-3.5 text-zinc-400" />
               )}
               {generatingSmart ? "Curating..." : "Smart Organize"}
+              {!isPro && (
+                <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                  Pro
+                </span>
+              )}
             </button>
           )}
           <button

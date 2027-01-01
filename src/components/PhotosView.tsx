@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Grid3X3,
   Loader2,
+  Lock,
   Share2,
   Trash2,
   Upload,
@@ -13,10 +14,12 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { AlbumRecord, PhotoRecord } from "../types";
+import { usePlan } from "../contexts/PlanContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { formatMonthHeading } from "../lib/imageUtils";
 import { sharePhotosNative } from "../lib/shareUtils";
 import { PhotoTile } from "./PhotoTile";
+import { ProMiniBanner } from "./ProMiniBanner";
 
 interface PhotosViewProps {
   photos: PhotoRecord[];
@@ -67,6 +70,7 @@ export function PhotosView({
   onShowToast,
 }: PhotosViewProps) {
   const { settings } = useSettings();
+  const { isPro, openProModal } = usePlan();
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [compactOverride, setCompactOverride] = useState<boolean | null>(null);
   const compact = compactOverride ?? settings.defaultGridDensity === "compact";
@@ -272,6 +276,8 @@ export function PhotosView({
         </div>
       </div>
 
+      <ProMiniBanner />
+
       {selectMode && (
         <div className="sticky top-[56px] md:top-[68px] z-20 rounded-2xl border border-zinc-200 bg-white/95 backdrop-blur-md p-3 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -344,12 +350,20 @@ export function PhotosView({
                 type="button"
                 disabled={selectedArray.length === 0}
                 onClick={() => {
+                  if (!isPro) {
+                    openProModal("batch-reindex");
+                    return;
+                  }
                   onReanalyzeMany(selectedArray);
                   exitSelect();
                 }}
                 className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-200 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                {isPro ? (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-zinc-400" />
+                )}
                 Re-index
               </button>
               {!confirmDelete ? (

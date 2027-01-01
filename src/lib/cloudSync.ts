@@ -473,8 +473,9 @@ export async function syncLocalLibraryToCloud(
   localPhotos: PhotoRecord[],
   localAlbums: AlbumRecord[],
   onProgress?: (msg: string) => void,
-  qualityMode: "standard" | "compact" = "standard"
-): Promise<{ uploadedPhotos: number; uploadedAlbums: number }> {
+  qualityMode: "standard" | "compact" = "standard",
+  maxPhotos = Infinity
+): Promise<{ uploadedPhotos: number; uploadedAlbums: number; skippedByLimit: number }> {
   if (!user.emailVerified) {
     throw new Error("Please verify your email address before syncing to the cloud.");
   }
@@ -496,14 +497,18 @@ export async function syncLocalLibraryToCloud(
   const pendingPhotos = localPhotos.filter(
     (p) => p.mediaType !== "video" && !cloudPhotoIds.has(safeId(p.id))
   );
-  for (let i = 0; i < pendingPhotos.length; i += 1) {
-    const photo = pendingPhotos[i];
-    onProgress?.(`Syncing photo ${i + 1} of ${pendingPhotos.length}...`);
+  const remainingSlots = Math.max(0, maxPhotos - existingCloud.photos.length);
+  const toUpload = pendingPhotos.slice(0, remainingSlots);
+  const skippedByLimit = Math.max(0, pendingPhotos.length - toUpload.length);
+
+  for (let i = 0; i < toUpload.length; i += 1) {
+    const photo = toUpload[i];
+    onProgress?.(`Syncing photo ${i + 1} of ${toUpload.length}...`);
     await createCloudPhotoWithBlob(user.uid, photo, qualityMode);
     uploadedPhotos += 1;
   }
 
-  return { uploadedPhotos, uploadedAlbums };
+  return { uploadedPhotos, uploadedAlbums, skippedByLimit };
 }
 
 function sanitizeChatKeywords(keywords: string[] | undefined): string[] {

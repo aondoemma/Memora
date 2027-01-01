@@ -7,8 +7,10 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { usePlan } from "../contexts/PlanContext";
 import { analyzePhotoScene } from "../lib/api";
 import { cleanTitleFromFilename, processUploadedFile } from "../lib/imageUtils";
+import { canUseAiTag, PLAN_LIMITS } from "../lib/plan";
 import { saveVideoBlob } from "../lib/storage";
 import { extractVideoMetadataAndPoster, formatDuration } from "../lib/videoUtils";
 import type { PhotoRecord } from "../types";
@@ -47,6 +49,7 @@ export function UploadSheet({
   onPhotoAdded,
   onPhotoUpdated,
 }: UploadSheetProps) {
+  const { plan, recordAiTag } = usePlan();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -109,6 +112,16 @@ export function UploadSheet({
           });
           return;
         }
+
+        if (!canUseAiTag(plan)) {
+          updateItem(id, {
+            preview: meta.posterDataUrl,
+            status: "done",
+            detail: `Saved locally (${PLAN_LIMITS.free.aiTagsPerDay}/day AI tag limit reached)`,
+          });
+          return;
+        }
+        recordAiTag();
 
         updateItem(id, {
           preview: meta.posterDataUrl,
@@ -184,6 +197,16 @@ export function UploadSheet({
         });
         return;
       }
+
+      if (!canUseAiTag(plan)) {
+        updateItem(id, {
+          preview: processed.thumbDataUrl,
+          status: "done",
+          detail: `Saved locally (${PLAN_LIMITS.free.aiTagsPerDay}/day AI tag limit reached)`,
+        });
+        return;
+      }
+      recordAiTag();
 
       updateItem(id, {
         preview: processed.thumbDataUrl,

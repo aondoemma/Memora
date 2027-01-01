@@ -5,6 +5,7 @@ import {
   FlipHorizontal2,
   Gauge,
   Loader2,
+  Lock,
   Pause,
   Play,
   RotateCw,
@@ -16,6 +17,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { usePlan } from "../contexts/PlanContext";
 import { getVideoBlob } from "../lib/storage";
 import {
   buildVideoCssFilter,
@@ -53,6 +55,7 @@ export function VideoEditorModal({
   onSave,
   onShowToast,
 }: VideoEditorModalProps) {
+  const { isPro, openProModal } = usePlan();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [blob, setBlob] = useState<Blob | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -159,6 +162,10 @@ export function VideoEditorModal({
   };
 
   const handleExport = async () => {
+    if (!isPro) {
+      openProModal("video-export");
+      return;
+    }
     if (exporting) return;
     let sourceBlob = blob;
     if (!sourceBlob && photo.nativeVideoUrl) {
@@ -222,7 +229,7 @@ export function VideoEditorModal({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={(!blob && !photo.nativeVideoUrl) || exporting}
+            disabled={isPro && ((!blob && !photo.nativeVideoUrl) || exporting)}
             onClick={() => void handleExport()}
             className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
@@ -231,9 +238,14 @@ export function VideoEditorModal({
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 {exportProgress}%
               </>
-            ) : (
+            ) : isPro ? (
               <>
                 <Download className="h-3.5 w-3.5" />
+                Export
+              </>
+            ) : (
+              <>
+                <Lock className="h-3 w-3 text-white/70" />
                 Export
               </>
             )}

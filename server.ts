@@ -676,6 +676,142 @@ app.post("/api/assistant-chat", async (req, res) => {
   }
 });
 
+// Paystack web billing routes (safe server-side secret handling; no live charge until env vars are configured)
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+app.get("/api/paystack/status", (_req, res) => {
+  const configured = Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
+  const monthlyPlanReady = Boolean(process.env.PAYSTACK_PLAN_MONTHLY?.trim());
+  const yearlyPlanReady = Boolean(process.env.PAYSTACK_PLAN_YEARLY?.trim());
+  res.json({ configured, monthlyPlanReady, yearlyPlanReady });
+});
+
+app.post("/api/paystack/initialize", async (req, res) => {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secretKey) {
+    res.status(503).json({
+      error: "Paystack checkout isn't activated yet. Add PAYSTACK_SECRET_KEY on Render to accept live payments.",
+    });
+    return;
+  }
+
+  const { email, cycle } = req.body ?? {};
+  const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_RE.test(cleanEmail)) {
+    res.status(400).json({ error: "Please provide a valid email address." });
+    return;
+  }
+  const cleanCycle = cycle === "monthly" ? "monthly" : "yearly";
+  const planCode =
+    cleanCycle === "monthly"
+      ? process.env.PAYSTACK_PLAN_MONTHLY?.trim()
+      : process.env.PAYSTACK_PLAN_YEARLY?.trim();
+
+  // Optional NGN fallback amount in kobo when using one-time plans (env configurable), otherwise require plan code
+  const envAmount =
+    cleanCycle === "monthly"
+      ? Number(process.env.PAYSTACK_AMOUNT_MONTHLY_MINOR || 0)
+      : Number(process.env.PAYSTACK_AMOUNT_YEARLY_MINOR || 0);
+
+  if (!planCode && (!Number.isFinite(envAmount) || envAmount <= 0)) {
+    res.status(503).json({
+      error:
+        cleanCycle === "monthly"
+          ? "Configure PAYSTACK_PLAN_MONTHLY (or PAYSTACK_AMOUNT_MONTHLY_MINOR) on the server."
+          : "Configure PAYSTACK_PLAN_YEARLY (or PAYSTACK_AMOUNT_YEARLY_MINOR) on the server.",
+    });
+    return;
+  }
+
+  const baseUrl = (process.env.APP_URL || "https://memora-k4ft.onrender.com").replace(/\/+$/, "");
+  const payload: Record<string, unknown> = {
+    email: cleanEmail,
+    callback_url: `${baseUrl}/upgrade`,
+    metadata: { app: "memora", tier: "pro", cycle: cleanCycle },
+  };
+  if (planCode) {
+    payload.plan = planCode;
+    payload.amount = Number.isFinite(envAmount) && envAmount > 0 ? Math.round(envAmount) : 10000;
+  } else {
+    payload.amount = Math.round(envAmount);
+  }
+
+  try {
+    const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await paystackRes.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: { authorization_url?: string; reference?: string };
+    };
+    if (!paystackRes.ok || !data.status || !data.data?.authorization_url) {
+      res.status(502).json({
+        error: data.message || "Could not initialize Paystack checkout.",
+      });
+      return;
+    }
+    res.json({
+      authorizationUrl: data.data.authorization_url,
+      reference: data.data.reference,
+    });
+  } catch (err) {
+    console.error("Paystack initialize error:", err);
+    res.status(502).json({ error: "Could not reach Paystack right now. Please try again." });
+  }
+});
+
+app.post("/api/paystack/verify", async (req, res) => {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secretKey) {
+    res.status(503).json({ verified: false, error: "Paystack verification is not configured yet." });
+    return;
+  }
+
+  const rawRef = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
+  if (!rawRef || rawRef.length > 120 || !/^[a-zA-Z0-9._-]+$/.test(rawRef)) {
+    res.status(400).json({ verified: false, error: "Invalid transaction reference." });
+    return;
+  }
+
+  try {
+    const verifyRes = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(rawRef)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+        },
+      }
+    );
+    const data = (await verifyRes.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: { status?: string; reference?: string; currency?: string; amount?: number };
+    };
+    if (!verifyRes.ok || !data.status || data.data?.status !== "success") {
+      res.status(402).json({
+        verified: false,
+        error: data.message || "Transaction has not been completed yet.",
+      });
+      return;
+    }
+    res.json({
+      verified: true,
+      reference: data.data.reference,
+      message:
+        "Payment confirmed by Paystack! Keep your reference code. Automated Pro activation connects once subscription webhooks are enabled.",
+    });
+  } catch (err) {
+    console.error("Paystack verify error:", err);
+    res.status(502).json({ verified: false, error: "Could not verify transaction with Paystack." });
+  }
+});
+
 async function startServer() {
   if (!IS_PROD) {
     // HMR is disabled in this environment; serve a WebSocket-free /@vite/client

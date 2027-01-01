@@ -6,19 +6,23 @@ import {
   Download,
   FileText,
   Loader2,
+  Lock,
   LogOut,
   Monitor,
   Moon,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Sun,
   Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
+import { usePlan } from "../contexts/PlanContext";
 import { useSettings, type ThemePreference } from "../contexts/SettingsContext";
+import { PRO_PRICING } from "../lib/plan";
 import { clearRecentSearches } from "../lib/storage";
 import type { AlbumRecord, PhotoRecord } from "../types";
 import { LegalModal, type LegalTab } from "./LegalModal";
@@ -96,6 +100,10 @@ export function SettingsModal({
     clearAuthMessages,
   } = useAuth();
   const { settings, updateSettings } = useSettings();
+  const { isPro, limits, usage, openProModal } = usePlan();
+
+  const photoBackupCount = photos.filter((p) => p.mediaType !== "video").length;
+  const effectiveQuality = isPro ? settings.cloudBackupQuality : "compact";
 
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
@@ -334,6 +342,67 @@ export function SettingsModal({
               </section>
             )}
 
+            {/* Memora Plan */}
+            <section className="space-y-3 border-t border-zinc-200 pt-5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Memora Plan
+                </h3>
+                <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-700">
+                  {isPro ? "Pro" : "Free"}
+                </span>
+              </div>
+
+              <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-zinc-900">
+                      {isPro ? "Memora Pro Active" : "Free Plan"}
+                    </p>
+                    <p className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isPro
+                        ? "All cloud sync, AI, and video export features unlocked."
+                        : "100 cloud photos · 15 AI tags/day · 10 Ask msgs/day"}
+                    </p>
+                  </div>
+                  {!isPro && (
+                    <button
+                      type="button"
+                      onClick={() => openProModal("general")}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Pro · {PRO_PRICING.monthlyAmount}
+                    </button>
+                  )}
+                </div>
+
+                {!isPro && (
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl bg-white border border-zinc-200/80 py-2 px-1">
+                      <p className="text-xs font-semibold text-zinc-900 tabular-nums">
+                        {Math.min(usage.aiTags, limits.aiTagsPerDay)}/{limits.aiTagsPerDay}
+                      </p>
+                      <p className="text-[10px] text-zinc-500">AI tags today</p>
+                    </div>
+                    <div className="rounded-xl bg-white border border-zinc-200/80 py-2 px-1">
+                      <p className="text-xs font-semibold text-zinc-900 tabular-nums">
+                        {Math.min(usage.askMessages, limits.askMessagesPerDay)}/
+                        {limits.askMessagesPerDay}
+                      </p>
+                      <p className="text-[10px] text-zinc-500">Ask today</p>
+                    </div>
+                    <div className="rounded-xl bg-white border border-zinc-200/80 py-2 px-1">
+                      <p className="text-xs font-semibold text-zinc-900 tabular-nums">
+                        {Math.min(photoBackupCount, limits.cloudPhotosMax)}/{limits.cloudPhotosMax}
+                      </p>
+                      <p className="text-[10px] text-zinc-500">Cloud photos</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
             {/* Appearance */}
             <section className="space-y-3 border-t border-zinc-200 pt-5">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
@@ -426,26 +495,35 @@ export function SettingsModal({
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-zinc-900">Cloud preview quality</p>
                     <p className="text-xs text-zinc-500 mt-0.5">
-                      Compact saves data and speeds up cross-device loading
+                      {isPro
+                        ? "Compact saves data and speeds up cross-device loading"
+                        : "Compact is included on Free · Standard requires Memora Pro"}
                     </p>
                   </div>
                   <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => updateSettings({ cloudBackupQuality: "standard" })}
-                      className={`min-h-[34px] rounded-md px-2.5 text-xs font-medium cursor-pointer ${
-                        settings.cloudBackupQuality === "standard"
+                      onClick={() => {
+                        if (!isPro) {
+                          openProModal("cloud-quality");
+                          return;
+                        }
+                        updateSettings({ cloudBackupQuality: "standard" });
+                      }}
+                      className={`min-h-[34px] inline-flex items-center gap-1 rounded-md px-2.5 text-xs font-medium cursor-pointer ${
+                        effectiveQuality === "standard"
                           ? "bg-white text-zinc-900 shadow-xs"
                           : "text-zinc-600"
                       }`}
                     >
+                      {!isPro && <Lock className="h-3 w-3 text-zinc-400" />}
                       Standard
                     </button>
                     <button
                       type="button"
                       onClick={() => updateSettings({ cloudBackupQuality: "compact" })}
                       className={`min-h-[34px] rounded-md px-2.5 text-xs font-medium cursor-pointer ${
-                        settings.cloudBackupQuality === "compact"
+                        effectiveQuality === "compact"
                           ? "bg-white text-zinc-900 shadow-xs"
                           : "text-zinc-600"
                       }`}
@@ -554,7 +632,7 @@ export function SettingsModal({
                 <ChevronRight className="h-4 w-4 text-zinc-400" />
               </button>
               <p className="px-3 pt-2 text-xs text-zinc-500 tabular-nums">
-                Memora · Version 1.1.4 · {photos.length} items · {albums.length} albums
+                Memora · Version 1.2.0 · {photos.length} items · {albums.length} albums
               </p>
             </section>
 

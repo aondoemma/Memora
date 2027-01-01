@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { FileText, ShieldCheck, X } from "lucide-react";
+import { ExternalLink, FileText, ShieldCheck, X } from "lucide-react";
+import { LegalContent, type LegalTab } from "./LegalContent";
 
-export type LegalTab = "privacy" | "terms";
+export type { LegalTab };
 
 interface LegalModalProps {
   open: boolean;
@@ -24,6 +25,8 @@ export function LegalModal({ open, initialTab = "privacy", onClose }: LegalModal
   }
 
   if (!open) return null;
+
+  const publicUrl = tab === "privacy" ? "/privacy" : "/terms";
 
   return (
     <div
@@ -89,109 +92,20 @@ export function LegalModal({ open, initialTab = "privacy", onClose }: LegalModal
           </div>
         </div>
 
-        <div className="overflow-y-auto px-5 py-4 space-y-4 text-sm text-zinc-600 leading-relaxed">
-          <p className="text-xs text-zinc-500">Last updated: December 2026 · Memora App</p>
-
-          {tab === "privacy" ? (
-            <>
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">1. Information We Collect</h3>
-                <p>
-                  When you create a Memora account using Google, Apple, or email and password, we store your account ID, display name, email address, and optional profile photo URL strictly for authentication and personalizing your account.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">2. Photos &amp; Scene Indexing</h3>
-                <p>
-                  Your photos are saved locally on your device for fast offline access. When scene tagging is enabled, a downscaled temporary preview is analyzed to generate searchable descriptions, tags, categories, mood labels, and colors so you can find photos by describing them.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">3. Cross-Device Cloud Sync</h3>
-                <p>
-                  When your email is verified and cloud sync is active, Memora stores your albums, favorites, scene search index, and compact JPEG previews (up to ~960px or ~640px depending on your backup setting) in your private, owner-only database space. Other users cannot view, search, or list your photos or account details.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">4. Voice &amp; Search Features</h3>
-                <p>
-                  If you tap the microphone button for voice search or Ask Memora, audio is processed by your browser&apos;s speech recognition service solely to convert your request into text.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">5. Your Controls &amp; Deletion</h3>
-                <p>
-                  You can disable automatic scene tagging, pause cloud sync, export your scene metadata index, clear search history, or delete individual photos and albums at any time. Deleting a photo removes both its local copy and its synced cloud records.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">6. Data Sharing</h3>
-                <p>
-                  Memora does not sell your personal information, photos, or viewing habits to advertisers or third-party data brokers.
-                </p>
-              </section>
-
-              <p className="text-xs text-zinc-500 border-t border-zinc-200 pt-3">
-                Note for publishers: Before submitting to Google Play or the App Store, customize this policy with your official support email address, business name, and any region-specific legal disclosures (such as GDPR or CCPA).
-              </p>
-            </>
-          ) : (
-            <>
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">1. Acceptance of Terms</h3>
-                <p>
-                  By creating an account or using Memora, you agree to these Terms of Service and our Privacy Policy. If you do not agree, please do not use the application.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">2. Your Content &amp; Ownership</h3>
-                <p>
-                  You retain full ownership of every photo, title, note, and album you upload or create in Memora. You grant Memora only the limited technical permission needed to store, resize, organize, and display your content back to you across your signed-in devices.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">3. Account Security</h3>
-                <p>
-                  You are responsible for keeping your login credentials secure and for activity occurring under your account. Do not share your password or attempt to access another user&apos;s private library.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">4. Acceptable Use</h3>
-                <p>
-                  You agree not to upload unlawful, harmful, or infringing content, abuse automated scene-indexing endpoints, or attempt to bypass security or storage limits.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">5. Availability &amp; Backups</h3>
-                <p>
-                  Cloud backups in Memora currently store compact previews for convenient multi-device browsing and are not a substitute for archiving full-resolution originals. We recommend keeping independent copies of irreplaceable photos.
-                </p>
-              </section>
-
-              <section className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-zinc-900">6. Changes &amp; Termination</h3>
-                <p>
-                  We may update features or these terms from time to time. Continued use after updates take effect constitutes acceptance of the revised terms. You may stop using Memora and sign out at any time.
-                </p>
-              </section>
-
-              <p className="text-xs text-zinc-500 border-t border-zinc-200 pt-3">
-                Note for publishers: Review these template terms with qualified counsel before publishing broadly.
-              </p>
-            </>
-          )}
+        <div className="overflow-y-auto px-5 py-4">
+          <LegalContent tab={tab} />
         </div>
 
-        <div className="border-t border-zinc-200 px-5 py-3 flex justify-end pb-safe">
+        <div className="border-t border-zinc-200 px-5 py-3 flex items-center justify-between gap-3 pb-safe">
+          <a
+            href={publicUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+          >
+            Open standalone page
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
           <button
             type="button"
             onClick={onClose}

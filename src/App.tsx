@@ -9,8 +9,10 @@ import {
   Upload,
 } from "lucide-react";
 import { useAuth } from "./contexts/AuthContext";
+import { usePlan } from "./contexts/PlanContext";
 import { useSettings } from "./contexts/SettingsContext";
 import { analyzePhotoScene } from "./lib/api";
+import { canUseAiTag } from "./lib/plan";
 import {
   createCloudAlbum,
   createCloudPhotoWithBlob,
@@ -64,6 +66,8 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: typeof Images }> = [
 export default function App() {
   const { user, authReady } = useAuth();
   const { settings } = useSettings();
+  const { plan, isPro, limits, recordAiTag, openProModal, setCloudPhotoCount } = usePlan();
+  const effectiveCloudQuality = isPro ? settings.cloudBackupQuality : "compact";
 
   const [activeTab, setActiveTab] = useState<AppTab>("photos");
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
@@ -110,7 +114,8 @@ export default function App() {
 
   useEffect(() => {
     photosRef.current = photos;
-  }, [photos]);
+    setCloudPhotoCount(photos.filter((p) => p.mediaType !== "video").length);
+  }, [photos, setCloudPhotoCount]);
 
   useEffect(() => {
     albumsRef.current = albums;
@@ -283,15 +288,22 @@ export default function App() {
     setSyncing(true);
     setSyncStatus("Starting backup...");
     try {
-      const { uploadedPhotos, uploadedAlbums } = await syncLocalLibraryToCloud(
+      const { uploadedPhotos, uploadedAlbums, skippedByLimit } = await syncLocalLibraryToCloud(
         user,
         photosRef.current,
         albumsRef.current,
         (msg) => setSyncStatus(msg),
-        settings.cloudBackupQuality
+        effectiveCloudQuality,
+        limits.cloudPhotosMax
       );
       setLastSyncedAt(Date.now());
-      if (uploadedPhotos === 0 && uploadedAlbums === 0) {
+      if (skippedByLimit > 0) {
+        setSyncStatus(
+          `Backed up ${uploadedPhotos} photo(s). ${skippedByLimit} skipped — Free plan backs up up to ${limits.cloudPhotosMax} photos.`
+        );
+        showToast(`Free limit (${limits.cloudPhotosMax} cloud photos) reached`);
+        openProModal("cloud-limit");
+      } else if (uploadedPhotos === 0 && uploadedAlbums === 0) {
         setSyncStatus("Everything on this device is already backed up.");
         showToast("Already backed up to cloud");
       } else {
@@ -306,7 +318,7 @@ export default function App() {
     } finally {
       setSyncing(false);
     }
-  }, [user, settings.cloudBackupQuality, reportCloudError, showToast]);
+  }, [user, effectiveCloudQuality, limits.cloudPhotosMax, openProModal, reportCloudError, showToast]);
 
   const activeLightboxPhoto = lightboxPhotoId
     ? photos.find((p) => p.id === lightboxPhotoId) ?? null
@@ -314,13 +326,20 @@ export default function App() {
 
   const handlePhotoAdded = useCallback(
     (photo: PhotoRecord) => {
+      const existingPhotoCount = photosRef.current.filter((p) => p.mediaType !== "video").length;
       setPhotos((prev) => [photo, ...prev]);
       void savePhoto(photo);
       if (canCloudSync && user && photo.mediaType !== "video") {
+        if (existingPhotoCount >= limits.cloudPhotosMax) {
+          showToast(
+            `Saved locally — Free cloud backup limit (${limits.cloudPhotosMax} photos) reached`
+          );
+          return;
+        }
         const createPromise = createCloudPhotoWithBlob(
           user.uid,
           photo,
-          settings.cloudBackupQuality
+          effectiveCloudQuality
         )
           .then(() => setLastSyncedAt(Date.now()))
           .catch((err) => reportCloudError(err, "Saved locally (cloud sync failed)"))
@@ -330,7 +349,7 @@ export default function App() {
         pendingCreatesRef.current.set(photo.id, createPromise);
       }
     },
-    [canCloudSync, user, settings.cloudBackupQuality, reportCloudError]
+    [canCloudSync, user, effectiveCloudQuality, limits.cloudPhotosMax, reportCloudError, showToast]
   );
 
   const handleUpdatePhoto = useCallback(
@@ -611,6 +630,11 @@ export default function App() {
 
   const handleReanalyzePhoto = useCallback(
     async (photo: PhotoRecord) => {
+      if (!canUseAiTag(plan)) {
+        openProModal("ai-tags");
+        return;
+      }
+      recordAiTag();
       const { imageBase64, mimeType } = await imageSrcToAnalysisBase64(photo.src);
       const result = await analyzePhotoScene(imageBase64, mimeType);
       const updated: PhotoRecord = {
@@ -629,11 +653,15 @@ export default function App() {
       handleUpdatePhoto(updated);
       showToast(`Updated scene: ${result.sceneCategory}`);
     },
-    [handleUpdatePhoto, showToast]
+    [plan, openProModal, recordAiTag, handleUpdatePhoto, showToast]
   );
 
   const handleReanalyzeMany = useCallback(
     async (ids: string[]) => {
+      if (!isPro) {
+        openProModal("batch-reindex");
+        return;
+      }
       showToast(`Indexing ${ids.length} ${ids.length === 1 ? "photo" : "photos"}...`);
       let successCount = 0;
       for (const id of ids) {
@@ -652,7 +680,7 @@ export default function App() {
         showToast(`Indexed ${successCount} of ${ids.length} photos`);
       }
     },
-    [handleReanalyzePhoto, showToast]
+    [isPro, openProModal, handleReanalyzePhoto, showToast]
   );
 
   // Auto-import and auto-save any images shared into Memora from Android Share Sheet
@@ -731,6 +759,11 @@ export default function App() {
         }
 
         for (const job of analysisJobs) {
+          if (!canUseAiTag(plan)) {
+            showToast(`Saved locally — ${limits.aiTagsPerDay}/day free AI tag limit reached`);
+            break;
+          }
+          recordAiTag();
           try {
             const { imageBase64, mimeType } = await imageSrcToAnalysisBase64(job.analysisDataUrl);
             const result = await analyzePhotoScene(imageBase64, mimeType);
@@ -757,7 +790,7 @@ export default function App() {
     };
 
     void drainIncoming();
-  }, [loaded, user, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
+  }, [loaded, user, plan, limits.aiTagsPerDay, recordAiTag, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
 
   // Native Android (Kotlin WebView) auto-save bridge for Screenshots, Downloads, and WhatsApp images
   useEffect(() => {
@@ -907,7 +940,8 @@ export default function App() {
         notify(true);
         showToast(folderTag ? `Auto-saved from ${folderTag}` : "Auto-saved new photo");
 
-        if (settings.autoIndexOnUpload) {
+        if (settings.autoIndexOnUpload && canUseAiTag(plan)) {
+          recordAiTag();
           void (async () => {
             try {
               const { imageBase64, mimeType: analysisMime } = await imageSrcToAnalysisBase64(
@@ -1044,7 +1078,8 @@ export default function App() {
 
         if (payload?.isNew) {
           showToast(folderTag ? `Added video from ${folderTag}` : "Added new video");
-          if (settings.autoIndexOnUpload) {
+          if (settings.autoIndexOnUpload && canUseAiTag(plan)) {
+            recordAiTag();
             void (async () => {
               try {
                 const { imageBase64, mimeType: analysisMime } = await imageSrcToAnalysisBase64(
@@ -1090,7 +1125,7 @@ export default function App() {
       delete win.memoraImportMedia;
       delete win.memoraImportVideo;
     };
-  }, [loaded, user, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
+  }, [loaded, user, plan, recordAiTag, handlePhotoAdded, handleUpdatePhoto, settings.autoIndexOnUpload, showToast]);
 
   const handleSearchWithPrompt = useCallback((prompt: string) => {
     setPendingSearchQuery(prompt);

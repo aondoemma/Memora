@@ -5,15 +5,18 @@ import {
   Globe,
   History,
   Loader2,
+  Lock,
   MessageSquarePlus,
   Mic,
   MicOff,
   Search,
+  Sparkles,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
+import { usePlan } from "../contexts/PlanContext";
 import { sendAssistantMessage } from "../lib/api";
 import {
   buildIndexedThread,
@@ -104,7 +107,10 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
   const threadsRef = useRef<ChatThread[]>([]);
   threadsRef.current = threads;
 
-  const canCloudSync = Boolean(userId && isVerifiedUser);
+  const { isPro, limits, usage, canAsk, recordAskMessage, openProModal } = usePlan();
+  const canCloudSync = Boolean(isPro && userId && isVerifiedUser);
+  const remainingAsk = isPro ? Infinity : Math.max(0, limits.askMessagesPerDay - usage.askMessages);
+  const effectiveWebSearch = isPro ? useWebSearch : false;
 
   const photoMap = useMemo(() => {
     const map = new Map<string, PhotoRecord>();
@@ -209,6 +215,11 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
   const handleSend = async (rawText?: string) => {
     const text = (rawText ?? input).trim();
     if (!text || sending) return;
+    if (!canAsk) {
+      openProModal("ask-limit");
+      return;
+    }
+    recordAskMessage();
 
     const threadId = activeThreadId;
     const createdAt = messages.length === 0 ? Date.now() : activeCreatedAt;
@@ -246,7 +257,7 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
         history: historySnapshot,
         photos,
         pastChats: pastChatsContext,
-        useWebSearch,
+        useWebSearch: effectiveWebSearch,
       });
 
       const assistantMsg: ChatMessage = {
@@ -396,14 +407,24 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
 
           <button
             type="button"
-            onClick={() => setUseWebSearch((v) => !v)}
+            onClick={() => {
+              if (!isPro) {
+                openProModal("web-search");
+                return;
+              }
+              setUseWebSearch((v) => !v);
+            }}
             className={`min-h-[38px] min-w-0 inline-flex items-center justify-center gap-1 rounded-xl border px-2 sm:px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              useWebSearch
+              effectiveWebSearch
                 ? "border-blue-600 bg-blue-50 text-blue-700"
                 : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            <Globe className="h-3.5 w-3.5 shrink-0" />
+            {isPro ? (
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <Lock className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            )}
             <span className="truncate">Web</span>
           </button>
 
@@ -650,7 +671,7 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
           <div className="flex items-center gap-2 text-xs text-zinc-500">
             <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
             <span>
-              {useWebSearch ? "Checking memories & web..." : "Looking through your memories..."}
+              {effectiveWebSearch ? "Checking memories & web..." : "Looking through your memories..."}
             </span>
           </div>
         )}
@@ -675,8 +696,21 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
           e.preventDefault();
           void handleSend();
         }}
-        className="mt-auto w-full min-w-0 pt-2 pb-1"
+        className="mt-auto w-full min-w-0 pt-2 pb-1 space-y-2"
       >
+        {!isPro && !canAsk && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
+            <span>You&apos;ve reached today&apos;s {limits.askMessagesPerDay} free Ask messages.</span>
+            <button
+              type="button"
+              onClick={() => openProModal("ask-limit")}
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 font-medium text-white hover:bg-blue-700 cursor-pointer shrink-0"
+            >
+              <Sparkles className="h-3 w-3" />
+              Upgrade
+            </button>
+          </div>
+        )}
         <div className="flex w-full min-w-0 items-center gap-1.5 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-sm focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
           <button
             type="button"
@@ -695,20 +729,40 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={listening ? "Listening..." : "Ask about your photos..."}
+            placeholder={
+              !canAsk
+                ? "Daily free limit reached — upgrade for unlimited"
+                : listening
+                  ? "Listening..."
+                  : "Ask about your photos..."
+            }
             aria-label="Message Memora assistant"
             className="min-w-0 flex-1 h-11 bg-transparent px-1 text-[14px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
           />
 
           <button
             type="submit"
-            disabled={!input.trim() || sending}
+            disabled={!input.trim() || sending || !canAsk}
             aria-label="Send message"
             className="h-11 w-11 inline-flex items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
           >
             <ArrowUp className="h-5 w-5" />
           </button>
         </div>
+        {!isPro && (
+          <div className="flex items-center justify-between px-1 text-[11px] text-zinc-500">
+            <span className="tabular-nums">
+              {remainingAsk} of {limits.askMessagesPerDay} free messages left today · Local history
+            </span>
+            <button
+              type="button"
+              onClick={() => openProModal("chat-sync")}
+              className="font-medium text-blue-600 hover:underline cursor-pointer"
+            >
+              Sync with Pro
+            </button>
+          </div>
+        )}
       </form>
     </section>
   );
