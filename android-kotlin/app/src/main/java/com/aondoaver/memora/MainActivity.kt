@@ -26,6 +26,7 @@ import android.util.Base64
 import android.util.Size
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -46,6 +47,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
@@ -87,6 +89,7 @@ class MainActivity : AppCompatActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        if (!isAutoSaveEnabled()) return@registerForActivityResult
         if (hasAnyImagePermission()) {
             startMediaWatcher()
             scanAndQueueNewImages()
@@ -130,17 +133,22 @@ class MainActivity : AppCompatActivity() {
             rootContainer = container
             setContentView(container)
 
-            // Apply system bar padding & icon contrast safely AFTER setContentView
+            // Go true edge-to-edge full-screen, keeping only camera cutout & keyboard insets
             runCatching {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
-                    val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                    val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                    view.setPadding(cutout.left, cutout.top, cutout.right, ime.bottom)
                     insets
                 }
-                WindowInsetsControllerCompat(window, container).apply {
-                    isAppearanceLightStatusBars = !isDark
-                    isAppearanceLightNavigationBars = !isDark
-                }
+                applyImmersiveFullScreen(container, isDark)
             }
 
             initWebApp(container, isDark, bgColor)
@@ -560,6 +568,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensureMediaPermission() {
+        if (!isAutoSaveEnabled()) return
         val imgOk = hasAnyImagePermission()
         val vidOk = hasAnyVideoPermission()
         if (imgOk) {
@@ -751,8 +760,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isNightMode(): Boolean {
+        return (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun applyImmersiveFullScreen(target: View? = rootContainer, isDark: Boolean = isNightMode()) {
+        runCatching {
+            val view = target ?: window.decorView
+            WindowInsetsControllerCompat(window, view).apply {
+                isAppearanceLightStatusBars = !isDark
+                isAppearanceLightNavigationBars = !isDark
+                systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    private fun isAutoSaveEnabled(): Boolean {
+        return prefs.getBoolean("auto_save_enabled", true)
+    }
+
     private fun scanAndQueueNewImages() {
-        if (!webBridgeReady || !hasAnyImagePermission()) return
+        if (!isAutoSaveEnabled() || !webBridgeReady || !hasAnyImagePermission()) return
 
         runCatching {
             ioExecutor.execute {
@@ -823,7 +854,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scanAndQueueVideos() {
-        if (!webBridgeReady || !hasAnyVideoPermission()) return
+        if (!isAutoSaveEnabled() || !webBridgeReady || !hasAnyVideoPermission()) return
 
         runCatching {
             ioExecutor.execute {
@@ -1127,6 +1158,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setAutoSaveEnabled(enabled: Boolean) {
+            prefs.edit().putBoolean("auto_save_enabled", enabled).apply()
+            if (enabled) {
+                mainHandler.post {
+                    runCatching { ensureMediaPermission() }
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onVideoImported(sourceKey: String, ok: Boolean) {
             if (!ok || !sourceKey.startsWith("msv-")) return
             runCatching {
@@ -1137,8 +1178,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveFullScreen()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveFullScreen()
         flushPendingAuthTokens()
         flushPendingSharedUris()
         scanAndQueueNewImages()
