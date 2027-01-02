@@ -9,11 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.AssetFileDescriptor
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -38,7 +41,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -63,7 +68,16 @@ class MainActivity : AppCompatActivity() {
 
     private var rootContainer: FrameLayout? = null
     private var webView: WebView? = null
+    private var splashOverlay: LinearLayout? = null
+    private var splashStatusText: TextView? = null
     private var offlineOverlay: LinearLayout? = null
+    private var wakeRetryRunnable: Runnable? = null
+    private var slowHintRunnable: Runnable? = null
+    private var verySlowHintRunnable: Runnable? = null
+    private var appReady = false
+    private var wakeAttempts = 0
+    private var domCheckAttempts = 0
+    private var mediaPermissionTriggered = false
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var mediaObserver: ContentObserver? = null
@@ -167,14 +181,23 @@ class MainActivity : AppCompatActivity() {
         val wv = WebView(this).apply {
             setBackgroundColor(bgColor)
         }
+        val splash = buildSplashOverlay(isDark, bgColor)
         val offline = buildOfflineOverlay(isDark)
 
         webView = wv
+        splashOverlay = splash
         offlineOverlay = offline
 
         container.removeAllViews()
         container.addView(
             wv,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        container.addView(
+            splash,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -237,8 +260,12 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                offlineOverlay?.visibility = View.GONE
-                webView?.visibility = View.VISIBLE
+                if (appReady) {
+                    offlineOverlay?.visibility = View.GONE
+                    webView?.visibility = View.VISIBLE
+                    return
+                }
+                checkAppReady(view)
             }
 
             override fun onReceivedError(
@@ -248,7 +275,9 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
+                    cancelSplashTimers()
                     webBridgeReady = false
+                    splashOverlay?.visibility = View.GONE
                     webView?.visibility = View.GONE
                     offlineOverlay?.visibility = View.VISIBLE
                 }
@@ -286,14 +315,8 @@ class MainActivity : AppCompatActivity() {
         })
 
         runCatching { handleIncomingIntent(intent) }
+        startSplashTimers()
         wv.loadUrl(appUrl)
-
-        // Delay permission request briefly so WebView renders first cleanly
-        container.postDelayed({
-            if (!isFinishing && !isDestroyed) {
-                runCatching { ensureMediaPermission() }
-            }
-        }, 700)
     }
 
     private fun installCrashRecorder() {
@@ -420,6 +443,200 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    private fun buildSplashOverlay(isDark: Boolean, bgColor: Int): LinearLayout {
+        val textColor = Color.parseColor(if (isDark) "#F3F4F6" else "#111114")
+        val subColor = Color.parseColor(if (isDark) "#9CA3AF" else "#6B7280")
+        val brandBlue = Color.parseColor("#2563EB")
+
+        val statusView = TextView(this).apply {
+            text = "Opening Memora..."
+            textSize = 13f
+            setTextColor(subColor)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, 0)
+        }
+        splashStatusText = statusView
+
+        val iconFrame = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.TRANSPARENT)
+            }
+            clipToOutline = true
+            addView(
+                ImageView(context).apply {
+                    setImageResource(R.mipmap.ic_launcher)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                },
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(brandBlue)
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.VISIBLE
+            isClickable = true
+            isFocusable = true
+            setBackgroundColor(bgColor)
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+
+            addView(
+                iconFrame,
+                LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                    bottomMargin = dp(18)
+                }
+            )
+            addView(TextView(context).apply {
+                text = "Memora"
+                textSize = 24f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+            })
+            addView(
+                progress,
+                LinearLayout.LayoutParams(dp(140), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(24)
+                }
+            )
+            addView(statusView)
+        }
+    }
+
+    private fun startSplashTimers() {
+        cancelSplashTimers()
+        val hint1 = Runnable {
+            if (!appReady && !isFinishing && !isDestroyed) {
+                splashStatusText?.text = "Waking up Memora, just a moment..."
+            }
+        }
+        val hint2 = Runnable {
+            if (!appReady && !isFinishing && !isDestroyed) {
+                splashStatusText?.text = "Almost ready — thanks for waiting..."
+            }
+        }
+        slowHintRunnable = hint1
+        verySlowHintRunnable = hint2
+        mainHandler.postDelayed(hint1, 4_000L)
+        mainHandler.postDelayed(hint2, 15_000L)
+    }
+
+    private fun cancelSplashTimers() {
+        wakeRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        slowHintRunnable?.let { mainHandler.removeCallbacks(it) }
+        verySlowHintRunnable?.let { mainHandler.removeCallbacks(it) }
+        wakeRetryRunnable = null
+        slowHintRunnable = null
+        verySlowHintRunnable = null
+    }
+
+    private fun scheduleWakeRetry(delayMs: Long) {
+        wakeRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (wakeAttempts >= 24) {
+            cancelSplashTimers()
+            splashOverlay?.visibility = View.GONE
+            webView?.visibility = View.GONE
+            offlineOverlay?.visibility = View.VISIBLE
+            return
+        }
+        val retry = Runnable {
+            if (appReady || isFinishing || isDestroyed) return@Runnable
+            wakeAttempts += 1
+            domCheckAttempts = 0
+            webView?.loadUrl(appUrl)
+        }
+        wakeRetryRunnable = retry
+        mainHandler.postDelayed(retry, delayMs)
+    }
+
+    private fun checkAppReady(view: WebView?) {
+        if (appReady || view == null || isFinishing || isDestroyed) return
+        val probeJs = """
+            (function() {
+              try {
+                var title = (document.title || '').toLowerCase();
+                var txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                var hasWakeText = /APPLICATION LOADING|SERVICE WAKING UP|ALLOCATING COMPUTE RESOURCES|PREPARING INSTANCE FOR INITIALIZATION|INCOMING HTTP REQUEST/i.test(txt) || title.indexOf('render') !== -1;
+                var root = document.getElementById('root');
+                var hasRoot = Boolean(root && root.children && root.children.length > 0);
+                if (hasWakeText && !hasRoot) return 'wake';
+                if (hasRoot) return 'ready';
+                return 'loading';
+              } catch (e) {
+                return 'loading';
+              }
+            })();
+        """.trimIndent()
+
+        runCatching {
+            view.evaluateJavascript(probeJs) { rawResult ->
+                if (appReady || isFinishing || isDestroyed) return@evaluateJavascript
+                val result = rawResult?.trim()?.trim('"') ?: "loading"
+                when (result) {
+                    "ready" -> revealApp()
+                    "wake" -> {
+                        splashStatusText?.text = "Waking up Memora, just a moment..."
+                        scheduleWakeRetry(3_500L)
+                    }
+                    else -> {
+                        domCheckAttempts += 1
+                        if (domCheckAttempts >= 16) {
+                            scheduleWakeRetry(2_500L)
+                        } else {
+                            wakeRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val recheck = Runnable { checkAppReady(view) }
+                            wakeRetryRunnable = recheck
+                            mainHandler.postDelayed(recheck, 450L)
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            scheduleWakeRetry(3_000L)
+        }
+    }
+
+    private fun revealApp() {
+        if (appReady) return
+        appReady = true
+        cancelSplashTimers()
+        offlineOverlay?.visibility = View.GONE
+        webView?.visibility = View.VISIBLE
+        val splash = splashOverlay
+        if (splash != null && splash.visibility == View.VISIBLE) {
+            splash.animate()
+                .alpha(0f)
+                .setDuration(220L)
+                .withEndAction {
+                    splash.visibility = View.GONE
+                    splash.alpha = 1f
+                }
+                .start()
+        }
+        if (!mediaPermissionTriggered) {
+            mediaPermissionTriggered = true
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    runCatching { ensureMediaPermission() }
+                }
+            }, 600L)
+        }
+    }
+
     private fun buildOfflineOverlay(isDark: Boolean): LinearLayout {
         val textColor = Color.parseColor(if (isDark) "#F3F4F6" else "#111114")
         val subColor = Color.parseColor(if (isDark) "#9CA3AF" else "#6B7280")
@@ -448,8 +665,15 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(Color.parseColor("#2563EB"))
                 setTextColor(Color.WHITE)
                 setOnClickListener {
+                    appReady = false
+                    wakeAttempts = 0
+                    domCheckAttempts = 0
                     offlineOverlay?.visibility = View.GONE
+                    splashStatusText?.text = "Opening Memora..."
+                    splashOverlay?.alpha = 1f
+                    splashOverlay?.visibility = View.VISIBLE
                     webView?.visibility = View.VISIBLE
+                    startSplashTimers()
                     webView?.loadUrl(appUrl)
                 }
             })
@@ -1196,6 +1420,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         runCatching {
+            cancelSplashTimers()
             mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
             videoObserver?.let { contentResolver.unregisterContentObserver(it) }
             ioExecutor.shutdown()

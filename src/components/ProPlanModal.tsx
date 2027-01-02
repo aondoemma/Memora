@@ -173,7 +173,7 @@ export function ProPlanModal({
               <span>Free</span>
               <span className="text-blue-600">Pro</span>
             </div>
-            <div className="divide-y divide-zinc-100">
+            <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {COMPARE_ROWS.map((row) => {
                 const locked = row.free === "Locked";
                 return (
@@ -201,29 +201,39 @@ export function ProPlanModal({
           </div>
 
           {/* Native-Safe Notice vs Web Paystack Checkout Info */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-3.5 py-3 text-xs text-blue-900 leading-relaxed">
+          <div className="rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/50 px-3.5 py-3 text-xs text-blue-950 dark:text-blue-100 leading-relaxed break-words">
             {isNative ? (
               <>
-                <strong>Want Memora Pro?</strong> This free Galaxy Store edition keeps all Pro
-                tools locked. Learn more about Memora Pro ({PRO_PRICING.monthlyLabel} or{" "}
-                {PRO_PRICING.yearlyLabel}) on the web at{" "}
-                <span className="font-semibold text-blue-700">{PUBLIC_WEB_HOST}</span>. Questions?{" "}
+                <strong className="font-semibold text-blue-950 dark:text-white">
+                  Want Memora Pro?
+                </strong>{" "}
+                This free Galaxy Store edition keeps all Pro tools locked. Learn more about Memora
+                Pro ({PRO_PRICING.monthlyLabel} or {PRO_PRICING.yearlyLabel}) on the web at{" "}
+                <span className="font-semibold text-blue-700 dark:text-blue-300">
+                  {PUBLIC_WEB_HOST}
+                </span>
+                . Questions?{" "}
                 <a
                   href={`mailto:${LEGAL_SUPPORT_EMAIL}`}
-                  className="underline font-medium text-blue-700"
+                  className="underline font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-900 dark:hover:text-blue-200"
                 >
                   {LEGAL_SUPPORT_EMAIL}
                 </a>
               </>
             ) : (
               <>
-                <strong>Web checkout via Paystack:</strong> Upgrade online at{" "}
-                <span className="font-semibold text-blue-700">{PUBLIC_UPGRADE_URL.replace("https://", "")}</span>{" "}
+                <strong className="font-semibold text-blue-950 dark:text-white">
+                  Web checkout via Paystack:
+                </strong>{" "}
+                Upgrade online at{" "}
+                <span className="font-semibold text-blue-700 dark:text-blue-300">
+                  {PUBLIC_UPGRADE_URL.replace("https://", "")}
+                </span>{" "}
                 ({cycle === "yearly" ? PRO_PRICING.yearlyLabel : PRO_PRICING.monthlyLabel}). Cancel
                 anytime; refunds follow our published Terms. Questions?{" "}
                 <a
                   href={`mailto:${LEGAL_SUPPORT_EMAIL}`}
-                  className="underline font-medium text-blue-700"
+                  className="underline font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-900 dark:hover:text-blue-200"
                 >
                   {LEGAL_SUPPORT_EMAIL}
                 </a>

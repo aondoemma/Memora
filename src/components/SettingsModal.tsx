@@ -632,7 +632,7 @@ export function SettingsModal({
                 <ChevronRight className="h-4 w-4 text-zinc-400" />
               </button>
               <p className="px-3 pt-2 text-xs text-zinc-500 tabular-nums">
-                Memora · Version 1.2.0 · {photos.length} items · {albums.length} albums
+                Memora · Version 1.2.1 · {photos.length} items · {albums.length} albums
               </p>
             </section>
 

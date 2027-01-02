@@ -96,11 +96,7 @@ export function ProPromoReel({ onWebUpgrade, compact = false }: ProPromoReelProp
   };
 
   return (
-    <div
-      className={`relative w-full overflow-hidden rounded-2xl border border-blue-500/25 bg-[#070B14] text-white shadow-lg select-none ${
-        compact ? "aspect-[16/9]" : "aspect-[16/10] sm:aspect-[16/9]"
-      }`}
-    >
+    <div className="relative flex w-full flex-col overflow-hidden rounded-2xl border border-blue-500/25 bg-[#070B14] text-white shadow-lg select-none">
       {/* Ambient Animated Background Orbs */}
       <div
         className="reel-orb pointer-events-none absolute -left-10 -top-12 h-44 w-44 rounded-full bg-blue-600/35 blur-3xl"
@@ -118,44 +114,47 @@ export function ProPromoReel({ onWebUpgrade, compact = false }: ProPromoReelProp
         }}
       />
 
-      {/* Top Story-Style Timeline Bars */}
-      <div className="relative z-20 flex items-center gap-1.5 px-3 pt-3">
-        {SCENE_LABELS.map((label, idx) => {
-          const widthPct = idx < scene ? 100 : idx === scene ? Math.round(progress * 100) : 0;
-          return (
-            <button
-              key={label}
-              type="button"
-              onClick={() => jumpTo(idx)}
-              aria-label={`Jump to ${label}`}
-              className="group flex-1 py-1 cursor-pointer"
-            >
-              <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/25">
-                <div
-                  className="h-full rounded-full bg-blue-400 transition-[width] duration-75"
-                  style={{ width: `${widthPct}%` }}
-                />
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {/* Top Story-Style Timeline Bars + Label */}
+      <div className="relative z-20 shrink-0 px-3 pt-2.5 pb-1">
+        <div className="flex items-center gap-1.5">
+          {SCENE_LABELS.map((label, idx) => {
+            const widthPct = idx < scene ? 100 : idx === scene ? Math.round(progress * 100) : 0;
+            return (
+              <button
+                key={label}
+                type="button"
+                onClick={() => jumpTo(idx)}
+                aria-label={`Jump to ${label}`}
+                className="group flex-1 py-1 cursor-pointer"
+              >
+                <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/25">
+                  <div
+                    className="h-full rounded-full bg-blue-400 transition-[width] duration-75"
+                    style={{ width: `${widthPct}%` }}
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
 
-      {/* Top Subtle Label */}
-      <div className="relative z-20 flex items-center justify-between px-3.5 pt-1">
-        <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-blue-200/90">
-          <Sparkles className="h-3 w-3" />
-          Memora Pro Showcase
-        </span>
-        <span className="text-[10px] font-medium text-white/60 tabular-nums">
-          {scene + 1} / {SCENE_COUNT}
-        </span>
+        <div className="mt-1 flex items-center justify-between px-0.5">
+          <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-blue-200/90">
+            <Sparkles className="h-3 w-3 shrink-0" />
+            Memora Pro Showcase
+          </span>
+          <span className="text-[10px] font-medium text-white/60 tabular-nums shrink-0">
+            {scene + 1} / {SCENE_COUNT}
+          </span>
+        </div>
       </div>
 
       {/* Animated Scenes Stage */}
       <div
         key={scene}
-        className="relative z-10 flex h-[calc(100%-78px)] items-center justify-center px-4 sm:px-6"
+        className={`relative z-10 flex flex-1 items-center justify-center overflow-hidden px-4 py-3 sm:px-6 ${
+          compact ? "min-h-[176px]" : "min-h-[212px]"
+        }`}
       >
         {scene === 0 && (
           <div className="flex flex-col items-center text-center reel-fade-up">
@@ -209,11 +208,11 @@ export function ProPromoReel({ onWebUpgrade, compact = false }: ProPromoReelProp
 
         {scene === 2 && (
           <div className="w-full max-w-md space-y-2.5 reel-fade-up">
-            <div className="flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 backdrop-blur-sm">
+            <div className="flex min-w-0 items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 backdrop-blur-sm">
               <Search className="h-4 w-4 text-blue-300 shrink-0" />
-              <div className="overflow-hidden whitespace-nowrap text-xs sm:text-sm font-medium text-white">
+              <div className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-xs sm:text-sm font-medium text-white">
                 <span
-                  className="inline-block overflow-hidden border-r-2 border-blue-400 pr-1"
+                  className="inline-block max-w-full overflow-hidden border-r-2 border-blue-400 pr-1"
                   style={{ animation: "memoraReelTyping 1.6s steps(24) both" }}
                 >
                   Golden hour by the beach
@@ -229,14 +228,14 @@ export function ProPromoReel({ onWebUpgrade, compact = false }: ProPromoReelProp
               ].map((grad, i) => (
                 <div
                   key={grad}
-                  className={`reel-pop-in aspect-[4/3] rounded-xl bg-gradient-to-br ${grad} p-2 ring-1 ring-white/20 flex items-end`}
+                  className={`reel-pop-in h-14 sm:h-16 rounded-xl bg-gradient-to-br ${grad} p-2 ring-1 ring-white/20 flex items-end`}
                   style={{ animationDelay: `${0.55 + i * 0.18}s` }}
                 >
                   <span className="h-1.5 w-2/3 rounded-full bg-white/75" />
                 </div>
               ))}
             </div>
-            <p className="text-center text-[11px] sm:text-xs text-blue-100/85">
+            <p className="text-center text-[11px] sm:text-xs text-blue-100/85 leading-snug">
               Unlimited AI tags · Ask Memora Web Search · Cloud Chat Sync
             </p>
           </div>
@@ -322,7 +321,7 @@ export function ProPromoReel({ onWebUpgrade, compact = false }: ProPromoReelProp
       </div>
 
       {/* Bottom Video Controls Bar */}
-      <div className="relative z-20 flex items-center justify-between px-3.5 pb-2.5">
+      <div className="relative z-20 shrink-0 flex items-center justify-between px-3.5 pt-1 pb-2.5">
         <div className="flex items-center gap-1.5">
           <button
             type="button"

@@ -200,7 +200,7 @@ export function NativeAuthBridge() {
             <button
               type="button"
               disabled={loading}
-              onClick={handleDirectGoogleRedirect}
+              onClick={() => void handlePopupFallback()}
               className="w-full min-h-[48px] inline-flex items-center justify-center gap-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#1C2130] px-4 text-sm font-medium text-zinc-900 dark:text-zinc-100 hover:bg-zinc-50 dark:hover:bg-[#23293A] disabled:opacity-60 transition-colors cursor-pointer"
             >
               {loading ? (
@@ -219,10 +219,10 @@ export function NativeAuthBridge() {
             <button
               type="button"
               disabled={loading}
-              onClick={() => void handlePopupFallback()}
+              onClick={handleDirectGoogleRedirect}
               className="w-full py-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 disabled:opacity-50 transition-colors cursor-pointer"
             >
-              Try popup sign-in instead
+              Having trouble? Try direct sign-in
             </button>
           </div>
         )}

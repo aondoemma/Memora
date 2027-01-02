@@ -101,6 +101,12 @@ app.post("/api/share-target", (_req, res) => {
   res.redirect(303, "/?shared=error");
 });
 
+// Lightweight health check for uptime monitors (e.g. UptimeRobot) to keep hosting warm
+app.get("/api/health", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.status(200).json({ ok: true, service: "memora" });
+});
+
 app.post("/api/analyze-photo", async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
