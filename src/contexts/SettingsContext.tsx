@@ -19,6 +19,10 @@ export interface AppSettings {
   autoCloudSync: boolean;
   cloudBackupQuality: CloudBackupQuality;
   showDateHeaders: boolean;
+  notificationsEnabled: boolean;
+  notifyAiRepliesWhenAway: boolean;
+  notifyBackupsAndAutoSaves: boolean;
+  notifyDailyProTips: boolean;
 }
 
 const STORAGE_KEY = "memora_settings_v1";
@@ -31,6 +35,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCloudSync: true,
   cloudBackupQuality: "compact",
   showDateHeaders: true,
+  notificationsEnabled: true,
+  notifyAiRepliesWhenAway: true,
+  notifyBackupsAndAutoSaves: true,
+  notifyDailyProTips: true,
 };
 
 function loadInitialSettings(): AppSettings {
@@ -67,6 +75,22 @@ function loadInitialSettings(): AppSettings {
         typeof parsed.showDateHeaders === "boolean"
           ? parsed.showDateHeaders
           : DEFAULT_SETTINGS.showDateHeaders,
+      notificationsEnabled:
+        typeof parsed.notificationsEnabled === "boolean"
+          ? parsed.notificationsEnabled
+          : DEFAULT_SETTINGS.notificationsEnabled,
+      notifyAiRepliesWhenAway:
+        typeof parsed.notifyAiRepliesWhenAway === "boolean"
+          ? parsed.notifyAiRepliesWhenAway
+          : DEFAULT_SETTINGS.notifyAiRepliesWhenAway,
+      notifyBackupsAndAutoSaves:
+        typeof parsed.notifyBackupsAndAutoSaves === "boolean"
+          ? parsed.notifyBackupsAndAutoSaves
+          : DEFAULT_SETTINGS.notifyBackupsAndAutoSaves,
+      notifyDailyProTips:
+        typeof parsed.notifyDailyProTips === "boolean"
+          ? parsed.notifyDailyProTips
+          : DEFAULT_SETTINGS.notifyDailyProTips,
     };
   } catch {
     return DEFAULT_SETTINGS;

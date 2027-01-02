@@ -93,7 +93,13 @@ class MainActivity : AppCompatActivity() {
     private var authBridgeReady = false
 
     @Volatile
+    private var isAppInForeground = false
+
+    @Volatile
     private var pendingAuthTokensJson: String? = null
+
+    @Volatile
+    private var pendingOpenTab: String? = null
 
     private val appHost = "memora-k4ft.onrender.com"
     private val appUrl = "https://$appHost"
@@ -123,10 +129,19 @@ class MainActivity : AppCompatActivity() {
         filePathCallback = null
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            MemoraNotifications.ensureChannels(this)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashRecorder()
         super.onCreate(savedInstanceState)
+        MemoraNotifications.ensureChannels(this)
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -147,22 +162,19 @@ class MainActivity : AppCompatActivity() {
             rootContainer = container
             setContentView(container)
 
-            // Go true edge-to-edge full-screen, keeping only camera cutout & keyboard insets
+            // Show normal Android status and navigation bars with clean inset padding
             runCatching {
                 WindowCompat.setDecorFitsSystemWindows(window, false)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    window.attributes = window.attributes.apply {
-                        layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    }
-                }
                 ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
-                    val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                    val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                    view.setPadding(cutout.left, cutout.top, cutout.right, ime.bottom)
+                    val bars = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or
+                            WindowInsetsCompat.Type.displayCutout() or
+                            WindowInsetsCompat.Type.ime()
+                    )
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                     insets
                 }
-                applyImmersiveFullScreen(container, isDark)
+                applyNormalSystemBars(container, isDark)
             }
 
             initWebApp(container, isDark, bgColor)
@@ -426,7 +438,29 @@ class MainActivity : AppCompatActivity() {
             flushPendingAuthTokens()
             return
         }
+        val tab = intent.getStringExtra(MemoraNotifications.EXTRA_OPEN_TAB)
+        if (!tab.isNullOrBlank()) {
+            intent.removeExtra(MemoraNotifications.EXTRA_OPEN_TAB)
+            pendingOpenTab = tab
+            flushPendingOpenTab()
+        }
         handleShareIntent(intent)
+    }
+
+    private fun flushPendingOpenTab() {
+        if (!webBridgeReady) return
+        val tab = pendingOpenTab ?: return
+        pendingOpenTab = null
+        val safeTab = tab.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        if (safeTab.isBlank()) return
+        mainHandler.post {
+            runCatching {
+                webView?.evaluateJavascript(
+                    "window.memoraOpenTab && window.memoraOpenTab('$safeTab');",
+                    null
+                )
+            }
+        }
     }
 
     private fun flushPendingAuthTokens() {
@@ -989,15 +1023,18 @@ class MainActivity : AppCompatActivity() {
             Configuration.UI_MODE_NIGHT_YES
     }
 
-    private fun applyImmersiveFullScreen(target: View? = rootContainer, isDark: Boolean = isNightMode()) {
+    private fun applyNormalSystemBars(target: View? = rootContainer, isDark: Boolean = isNightMode()) {
         runCatching {
+            val barColor = Color.parseColor(if (isDark) "#0B0D12" else "#F7F7F8")
+            @Suppress("DEPRECATION")
+            window.statusBarColor = barColor
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = barColor
             val view = target ?: window.decorView
             WindowInsetsControllerCompat(window, view).apply {
                 isAppearanceLightStatusBars = !isDark
                 isAppearanceLightNavigationBars = !isDark
-                systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsetsCompat.Type.systemBars())
+                show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }
@@ -1366,6 +1403,7 @@ class MainActivity : AppCompatActivity() {
         fun onMediaReady() {
             webBridgeReady = true
             flushPendingAuthTokens()
+            flushPendingOpenTab()
             flushPendingSharedUris()
             scanAndQueueNewImages()
             scanAndQueueVideos()
@@ -1400,19 +1438,73 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit().putStringSet("synced_video_ids", existing).apply()
             }
         }
+
+        @JavascriptInterface
+        fun getNotificationPermissionStatus(): String {
+            return if (MemoraNotifications.hasPermission(this@MainActivity)) "granted" else "default"
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (!MemoraNotifications.hasPermission(this@MainActivity)) {
+                    mainHandler.post {
+                        runCatching {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun showNotification(
+            title: String,
+            body: String,
+            channel: String,
+            onlyWhenBackground: Boolean,
+            targetTab: String
+        ) {
+            // Strictly skip AI reply alerts when the user is actively viewing Memora.
+            if (onlyWhenBackground && isAppInForeground) return
+            val channelId = if (channel == "pro") {
+                MemoraNotifications.CHANNEL_PRO_TIPS
+            } else {
+                MemoraNotifications.CHANNEL_ACTIVITY
+            }
+            MemoraNotifications.show(
+                context = this@MainActivity,
+                channelId = channelId,
+                title = title,
+                body = body,
+                targetTab = targetTab
+            )
+        }
+
+        @JavascriptInterface
+        fun syncProReminder(enabled: Boolean, isPro: Boolean) {
+            MemoraNotifications.syncProReminder(this@MainActivity, enabled, isPro)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applyImmersiveFullScreen()
+            applyNormalSystemBars()
         }
+    }
+
+    override fun onPause() {
+        isAppInForeground = false
+        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        applyImmersiveFullScreen()
+        isAppInForeground = true
+        applyNormalSystemBars()
         flushPendingAuthTokens()
+        flushPendingOpenTab()
         flushPendingSharedUris()
         scanAndQueueNewImages()
         scanAndQueueVideos()

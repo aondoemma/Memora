@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
+  Bell,
   CheckCircle2,
   ChevronRight,
   Download,
@@ -23,6 +24,11 @@ import { useAuth } from "../contexts/AuthContext";
 import { usePlan } from "../contexts/PlanContext";
 import { useSettings, type ThemePreference } from "../contexts/SettingsContext";
 import { PRO_PRICING } from "../lib/plan";
+import {
+  getNotificationPermissionState,
+  requestAppNotificationPermission,
+  type NotificationPermissionState,
+} from "../lib/notifications";
 import { clearRecentSearches } from "../lib/storage";
 import type { AlbumRecord, PhotoRecord } from "../types";
 import { LegalModal, type LegalTab } from "./LegalModal";
@@ -111,6 +117,21 @@ export function SettingsModal({
   const [legalOpen, setLegalOpen] = useState(false);
   const [legalTab, setLegalTab] = useState<LegalTab>("privacy");
   const [checkingVerify, setCheckingVerify] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState()
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const syncPerm = () => setNotifPermission(getNotificationPermissionState());
+    syncPerm();
+    window.addEventListener("focus", syncPerm);
+    document.addEventListener("visibilitychange", syncPerm);
+    return () => {
+      window.removeEventListener("focus", syncPerm);
+      document.removeEventListener("visibilitychange", syncPerm);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -535,6 +556,84 @@ export function SettingsModal({
               </div>
             </section>
 
+            {/* Notifications */}
+            <section className="border-t border-zinc-200 pt-5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Notifications
+                </h3>
+                {notifPermission !== "granted" && notifPermission !== "unsupported" && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await requestAppNotificationPermission();
+                      setNotifPermission(next);
+                      if (next === "granted") {
+                        onShowToast("Notifications enabled");
+                      } else if (next === "denied") {
+                        onShowToast("Enable notifications in your phone settings");
+                      }
+                    }}
+                    className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    Allow Alerts
+                  </button>
+                )}
+              </div>
+
+              {notifPermission === "denied" && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  Notifications are blocked by your device. Turn them on in system settings to receive alerts.
+                </p>
+              )}
+
+              <div className="divide-y divide-zinc-100">
+                <ToggleRow
+                  label="Enable notifications"
+                  description="Master switch for Memora alerts on this device"
+                  checked={settings.notificationsEnabled}
+                  onChange={async (notificationsEnabled) => {
+                    updateSettings({ notificationsEnabled });
+                    if (notificationsEnabled && notifPermission === "default") {
+                      const next = await requestAppNotificationPermission();
+                      setNotifPermission(next);
+                    }
+                  }}
+                />
+                {settings.notificationsEnabled && (
+                  <>
+                    <ToggleRow
+                      label="AI replies when away"
+                      description="Only alerts you if Memora finishes replying after you leave the app"
+                      checked={settings.notifyAiRepliesWhenAway}
+                      onChange={(notifyAiRepliesWhenAway) =>
+                        updateSettings({ notifyAiRepliesWhenAway })
+                      }
+                    />
+                    <ToggleRow
+                      label="Backups & auto-saves"
+                      description="Get notified when cloud backups finish or new media is saved"
+                      checked={settings.notifyBackupsAndAutoSaves}
+                      onChange={(notifyBackupsAndAutoSaves) =>
+                        updateSettings({ notifyBackupsAndAutoSaves })
+                      }
+                    />
+                    {!isPro && (
+                      <ToggleRow
+                        label="Daily Pro highlights"
+                        description="At most one reminder every 24 hours about Memora Pro"
+                        checked={settings.notifyDailyProTips}
+                        onChange={(notifyDailyProTips) =>
+                          updateSettings({ notifyDailyProTips })
+                        }
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
+
             {/* Storage & Data */}
             <section className="border-t border-zinc-200 pt-5 space-y-1">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">
@@ -632,7 +731,7 @@ export function SettingsModal({
                 <ChevronRight className="h-4 w-4 text-zinc-400" />
               </button>
               <p className="px-3 pt-2 text-xs text-zinc-500 tabular-nums">
-                Memora · Version 1.2.1 · {photos.length} items · {albums.length} albums
+                Memora · Version 1.2.2 · {photos.length} items · {albums.length} albums
               </p>
             </section>
 

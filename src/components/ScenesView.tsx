@@ -10,6 +10,7 @@ interface ScenesViewProps {
   onSearchWithPrompt: (query: string) => void;
   onSaveAsAlbum: (name: string, photoIds: string[]) => void;
   onOpen3D: () => void;
+  onLongPressPhoto?: (photo: PhotoRecord) => void;
 }
 
 interface SceneGroup {
@@ -26,6 +27,7 @@ export function ScenesView({
   onSearchWithPrompt,
   onSaveAsAlbum,
   onOpen3D,
+  onLongPressPhoto,
 }: ScenesViewProps) {
   const [activeCategory, setActiveCategory] = useState<SceneCategory | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -139,6 +141,7 @@ export function ScenesView({
               photo={photo}
               onOpen={onOpenPhoto}
               onToggleFavorite={onToggleFavorite}
+              onLongPress={onLongPressPhoto}
             />
           ))}
         </div>

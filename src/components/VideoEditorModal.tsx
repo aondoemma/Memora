@@ -214,19 +214,19 @@ export function VideoEditorModal({
       className="fixed inset-0 z-[60] flex flex-col bg-[#08090D] text-white"
     >
       {/* Top Bar */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 pt-[env(safe-area-inset-top,0px)]">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 px-2.5 sm:px-3 pt-[env(safe-area-inset-top,0px)] overflow-hidden">
         <button
           type="button"
           onClick={onClose}
           aria-label="Cancel video edit"
-          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10 cursor-pointer"
+          className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 inline-flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10 cursor-pointer"
         >
           <X className="h-5 w-5" />
         </button>
 
-        <span className="text-sm font-medium text-white/90 truncate">Edit Video</span>
+        <span className="min-w-0 flex-1 text-sm font-medium text-white/90 truncate">Edit Video</span>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             disabled={isPro && ((!blob && !photo.nativeVideoUrl) || exporting)}
@@ -272,6 +272,7 @@ export function VideoEditorModal({
             <video
               ref={videoRef}
               src={videoUrl}
+              poster={photo.thumbSrc || photo.src || undefined}
               playsInline
               onLoadedMetadata={handleLoadedMetadata}
               onTimeUpdate={handleTimeUpdate}

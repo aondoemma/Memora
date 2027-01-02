@@ -26,6 +26,7 @@ interface SearchViewProps {
   onOpenPhoto: (photo: PhotoRecord) => void;
   onToggleFavorite: (id: string) => void;
   onSaveResultsAsAlbum: (name: string, photoIds: string[]) => void;
+  onLongPressPhoto?: (photo: PhotoRecord) => void;
 }
 
 const TIME_OPTIONS: Array<{ value: TimeOfDay | "all"; label: string }> = [
@@ -43,6 +44,7 @@ export function SearchView({
   onOpenPhoto,
   onToggleFavorite,
   onSaveResultsAsAlbum,
+  onLongPressPhoto,
 }: SearchViewProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -471,6 +473,7 @@ export function SearchView({
                   matchReason={reason || `${photo.sceneCategory} · ${photo.timeOfDay}`}
                   onOpen={onOpenPhoto}
                   onToggleFavorite={onToggleFavorite}
+                  onLongPress={onLongPressPhoto}
                 />
               ))}
             </div>

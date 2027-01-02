@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,7 +108,518 @@ app.get("/api/health", (_req, res) => {
   res.status(200).json({ ok: true, service: "memora" });
 });
 
+// --- Server-side Auth, Pro Entitlement & Daily Quota Verification ---
+type PlanTier = "free" | "pro";
+
+interface ServerLimits {
+  cloudPhotosMax: number;
+  cloudPreviewQuality: "compact" | "standard";
+  aiTagsPerDay: number | null;
+  askMessagesPerDay: number | null;
+  cloudChatSync: boolean;
+  webSearch: boolean;
+  smartAlbums: boolean;
+  batchReindex: boolean;
+  videoExport: boolean;
+}
+
+const SERVER_PLAN_LIMITS: Record<PlanTier, ServerLimits> = {
+  free: {
+    cloudPhotosMax: 100,
+    cloudPreviewQuality: "compact",
+    aiTagsPerDay: 15,
+    askMessagesPerDay: 10,
+    cloudChatSync: false,
+    webSearch: false,
+    smartAlbums: false,
+    batchReindex: false,
+    videoExport: false,
+  },
+  pro: {
+    cloudPhotosMax: 5000,
+    cloudPreviewQuality: "standard",
+    aiTagsPerDay: null,
+    askMessagesPerDay: null,
+    cloudChatSync: true,
+    webSearch: true,
+    smartAlbums: true,
+    batchReindex: true,
+    videoExport: true,
+  },
+};
+
+function readFirebaseProjectId(): string {
+  if (process.env.FIREBASE_PROJECT_ID?.trim()) {
+    return process.env.FIREBASE_PROJECT_ID.trim();
+  }
+  try {
+    const cfgPath = path.resolve(__dirname, "firebase-applet-config.json");
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as { projectId?: string };
+      if (cfg.projectId && cfg.projectId !== "remixed-project-id") {
+        return cfg.projectId;
+      }
+    }
+  } catch {
+    // ignore missing config
+  }
+  return "";
+}
+
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+const GOOGLE_CERTS_URL =
+  "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+
+let cachedCerts: { map: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGoogleCerts(): Promise<Record<string, string>> {
+  if (cachedCerts && Date.now() < cachedCerts.expiresAt) {
+    return cachedCerts.map;
+  }
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error("Could not fetch Firebase signing certificates.");
+  }
+  const map = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get("cache-control") ?? "";
+  const match = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeMs = match ? Math.max(60, Number(match[1])) * 1000 : 3600_000;
+  cachedCerts = { map, expiresAt: Date.now() + maxAgeMs };
+  return map;
+}
+
+interface VerifiedUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+async function verifyFirebaseIdToken(authHeader: string | undefined): Promise<VerifiedUser | null> {
+  if (!authHeader || !authHeader.startsWith("Bearer ") || !FIREBASE_PROJECT_ID) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== "RS256" || !header.kid) return null;
+
+    const certs = await getGoogleCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const signatureOk = verifier.verify(cert, Buffer.from(parts[2], "base64url"));
+    if (!signatureOk) return null;
+
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      iss?: string;
+      aud?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (typeof payload.sub !== "string" || !payload.sub || payload.sub.length > 128) return null;
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 60) return null;
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "",
+      emailVerified: payload.email_verified === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const DATA_DIR = path.resolve(__dirname, "data");
+const USAGE_FILE = path.join(DATA_DIR, "usage-quota.json");
+const ENTITLEMENTS_FILE = path.join(DATA_DIR, "pro-entitlements.json");
+
+interface UsageEntry {
+  date: string;
+  aiTags: number;
+  askMessages: number;
+}
+
+interface EntitlementEntry {
+  email: string;
+  reference: string;
+  cycle: "monthly" | "yearly";
+  verifiedAt: number;
+  expiresAt: number;
+}
+
+function readJsonStore<T>(filePath: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStore(filePath: string, data: unknown): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data), "utf8");
+    fs.renameSync(tmp, filePath);
+  } catch {
+    // Fallback to in-memory store if filesystem is read-only
+  }
+}
+
+const usageStore: Record<string, UsageEntry> = readJsonStore<Record<string, UsageEntry>>(
+  USAGE_FILE,
+  {}
+);
+const entitlementStore: Record<string, EntitlementEntry> = readJsonStore<
+  Record<string, EntitlementEntry>
+>(ENTITLEMENTS_FILE, {});
+
+function serverTodayKey(): string {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(now.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function pruneOldUsage(today: string): void {
+  const keys = Object.keys(usageStore);
+  if (keys.length < 500) return;
+  for (const k of keys) {
+    if (usageStore[k]?.date !== today) {
+      delete usageStore[k];
+    }
+  }
+}
+
+function getClientQuotaKey(req: express.Request, user: VerifiedUser | null): string {
+  if (user?.uid) return `uid:${user.uid}`;
+  const fwd = req.headers["x-forwarded-for"];
+  const rawIp =
+    typeof fwd === "string"
+      ? fwd.split(",")[0].trim()
+      : Array.isArray(fwd) && fwd[0]
+        ? String(fwd[0]).trim()
+        : req.socket.remoteAddress || "unknown";
+  const hash = crypto.createHash("sha256").update(rawIp).digest("hex").slice(0, 24);
+  return `ip:${hash}`;
+}
+
+function getUsage(quotaKey: string): UsageEntry {
+  const today = serverTodayKey();
+  const existing = usageStore[quotaKey];
+  if (!existing || existing.date !== today) {
+    const fresh: UsageEntry = { date: today, aiTags: 0, askMessages: 0 };
+    usageStore[quotaKey] = fresh;
+    return { ...fresh };
+  }
+  return { ...existing };
+}
+
+function reserveQuota(
+  quotaKey: string,
+  field: "aiTags" | "askMessages",
+  plan: PlanTier
+): { ok: boolean; usage: UsageEntry; limit: number | null } {
+  const today = serverTodayKey();
+  pruneOldUsage(today);
+  const current = getUsage(quotaKey);
+  const limitVal =
+    field === "aiTags"
+      ? SERVER_PLAN_LIMITS[plan].aiTagsPerDay
+      : SERVER_PLAN_LIMITS[plan].askMessagesPerDay;
+
+  if (limitVal !== null && current[field] >= limitVal) {
+    return { ok: false, usage: current, limit: limitVal };
+  }
+
+  const next: UsageEntry = {
+    ...current,
+    date: today,
+    [field]: current[field] + 1,
+  };
+  usageStore[quotaKey] = next;
+  writeJsonStore(USAGE_FILE, usageStore);
+  return { ok: true, usage: { ...next }, limit: limitVal };
+}
+
+function rollbackQuota(quotaKey: string, field: "aiTags" | "askMessages"): void {
+  const current = getUsage(quotaKey);
+  if (current[field] > 0) {
+    const next: UsageEntry = { ...current, [field]: current[field] - 1 };
+    usageStore[quotaKey] = next;
+    writeJsonStore(USAGE_FILE, usageStore);
+  }
+}
+
+function resolveServerPlan(user: VerifiedUser | null): PlanTier {
+  if (!user?.email || !user.emailVerified) return "free";
+  const email = user.email.trim().toLowerCase();
+
+  const envAllow = (process.env.PRO_USER_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (envAllow.includes(email)) {
+    return "pro";
+  }
+
+  const ent = entitlementStore[email];
+  if (ent && ent.expiresAt > Date.now()) {
+    return "pro";
+  }
+  return "free";
+}
+
+function recordVerifiedProEntitlement(
+  email: string,
+  reference: string,
+  cycle: "monthly" | "yearly"
+): void {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return;
+  const existing = entitlementStore[cleanEmail];
+  if (existing && existing.reference === reference) return;
+  const durationMs =
+    cycle === "yearly" ? 370 * 24 * 60 * 60 * 1000 : 32 * 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const baseStart = existing && existing.expiresAt > now ? existing.expiresAt : now;
+  entitlementStore[cleanEmail] = {
+    email: cleanEmail,
+    reference,
+    cycle,
+    verifiedAt: now,
+    expiresAt: baseStart + durationMs,
+  };
+  writeJsonStore(ENTITLEMENTS_FILE, entitlementStore);
+}
+
+app.get("/api/plan/status", async (req, res) => {
+  const user = await verifyFirebaseIdToken(req.headers.authorization);
+  const plan = resolveServerPlan(user);
+  const quotaKey = getClientQuotaKey(req, user);
+  const usage = getUsage(quotaKey);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    plan,
+    isPro: plan === "pro",
+    authenticated: Boolean(user),
+    usage,
+    limits: SERVER_PLAN_LIMITS[plan],
+  });
+});
+
+// --- Server-side Cloudinary Media Proxy (no credit card required, zero client secrets) ---
+const SAFE_MEDIA_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const ALLOWED_DATA_IMAGE_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+interface CloudinaryConfig {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
+function getCloudinaryConfig(): CloudinaryConfig | null {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() ?? "";
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim() ?? "";
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim() ?? "";
+  if (!cloudName || !apiKey || !apiSecret) return null;
+  return { cloudName, apiKey, apiSecret };
+}
+
+function signCloudinaryParams(
+  params: Record<string, string>,
+  apiSecret: string
+): string {
+  const serialized = Object.keys(params)
+    .sort()
+    .filter((k) => params[k] !== "")
+    .map((k) => `${k}=${params[k]}`)
+    .join("&");
+  return crypto.createHash("sha1").update(`${serialized}${apiSecret}`).digest("hex");
+}
+
+app.post("/api/media/upload", async (req, res) => {
+  try {
+    const user = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!user || !user.emailVerified) {
+      res.status(401).json({ error: "Please sign in with a verified account to back up photos." });
+      return;
+    }
+
+    const cfg = getCloudinaryConfig();
+    if (!cfg) {
+      res.status(503).json({
+        error: "Cloud photo storage is not configured yet.",
+        configured: false,
+      });
+      return;
+    }
+
+    const { photoId, dataUrl, requestedQuality } = req.body ?? {};
+    if (typeof photoId !== "string" || !SAFE_MEDIA_ID_RE.test(photoId)) {
+      res.status(400).json({ error: "Invalid photo ID." });
+      return;
+    }
+    if (typeof dataUrl !== "string" || dataUrl.length > 9_000_000 || !ALLOWED_DATA_IMAGE_RE.test(dataUrl)) {
+      res.status(400).json({ error: "Invalid or oversized image payload." });
+      return;
+    }
+
+    const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+    if (!safeUid) {
+      res.status(401).json({ error: "Invalid user identity." });
+      return;
+    }
+
+    // Enforce quality strictly by server-verified plan tier (Free: compact, Pro: standard HD)
+    const plan = resolveServerPlan(user);
+    const effectiveQuality: "compact" | "standard" =
+      plan === "pro" && requestedQuality !== "compact" ? "standard" : "compact";
+    const transformation =
+      effectiveQuality === "standard"
+        ? "c_limit,w_1920,h_1920,q_auto:good,f_auto"
+        : "c_limit,w_1024,h_1024,q_auto:eco,f_auto";
+
+    const publicId = `memora/${safeUid}/${photoId}`;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signParams: Record<string, string> = {
+      invalidate: "true",
+      overwrite: "true",
+      public_id: publicId,
+      timestamp,
+      transformation,
+    };
+    const signature = signCloudinaryParams(signParams, cfg.apiSecret);
+
+    const form = new FormData();
+    form.append("file", dataUrl);
+    form.append("api_key", cfg.apiKey);
+    form.append("timestamp", timestamp);
+    form.append("public_id", publicId);
+    form.append("overwrite", "true");
+    form.append("invalidate", "true");
+    form.append("transformation", transformation);
+    form.append("signature", signature);
+
+    const uploadRes = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`,
+      {
+        method: "POST",
+        body: form,
+      }
+    );
+    const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
+      secure_url?: string;
+      error?: { message?: string };
+    };
+    if (!uploadRes.ok || typeof uploadJson.secure_url !== "string") {
+      console.error("Cloudinary upload failed:", uploadRes.status, uploadJson.error?.message);
+      res.status(502).json({
+        error: "Could not upload image to cloud storage right now.",
+      });
+      return;
+    }
+
+    const url = uploadJson.secure_url;
+    if (!url.startsWith("https://") || url.length > 512) {
+      res.status(502).json({ error: "Cloud storage returned an unexpected image URL." });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      url,
+      plan,
+      quality: effectiveQuality,
+      cloudPhotosMax: SERVER_PLAN_LIMITS[plan].cloudPhotosMax,
+    });
+  } catch (err) {
+    console.error("Error in /api/media/upload:", err);
+    res.status(500).json({ error: "Unable to upload photo right now." });
+  }
+});
+
+app.post("/api/media/delete", async (req, res) => {
+  try {
+    const user = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!user || !user.emailVerified) {
+      res.status(401).json({ error: "Sign in with a verified account to delete cloud media." });
+      return;
+    }
+
+    const cfg = getCloudinaryConfig();
+    if (!cfg) {
+      res.json({ ok: true, deleted: 0, skipped: true });
+      return;
+    }
+
+    const rawIds = req.body?.ids;
+    if (!Array.isArray(rawIds)) {
+      res.status(400).json({ error: "Missing photo IDs." });
+      return;
+    }
+
+    const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+    const ids = rawIds
+      .filter((id): id is string => typeof id === "string" && SAFE_MEDIA_ID_RE.test(id))
+      .slice(0, 50);
+
+    let deleted = 0;
+    await Promise.all(
+      ids.map(async (photoId) => {
+        try {
+          const publicId = `memora/${safeUid}/${photoId}`;
+          const timestamp = String(Math.floor(Date.now() / 1000));
+          const signParams: Record<string, string> = {
+            invalidate: "true",
+            public_id: publicId,
+            timestamp,
+          };
+          const signature = signCloudinaryParams(signParams, cfg.apiSecret);
+          const form = new FormData();
+          form.append("public_id", publicId);
+          form.append("api_key", cfg.apiKey);
+          form.append("timestamp", timestamp);
+          form.append("invalidate", "true");
+          form.append("signature", signature);
+          const delRes = await fetch(
+            `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/destroy`,
+            { method: "POST", body: form }
+          );
+          if (delRes.ok) deleted += 1;
+        } catch {
+          // best-effort cleanup
+        }
+      })
+    );
+
+    res.json({ ok: true, deleted });
+  } catch (err) {
+    console.error("Error in /api/media/delete:", err);
+    res.status(500).json({ error: "Unable to delete cloud media." });
+  }
+});
+
 app.post("/api/analyze-photo", async (req, res) => {
+  let reservedKey: string | null = null;
   try {
     if (!process.env.GEMINI_API_KEY) {
       res.status(500).json({
@@ -125,6 +637,21 @@ app.post("/api/analyze-photo", async (req, res) => {
       res.status(413).json({ error: "Image payload is too large. Please upload a smaller image." });
       return;
     }
+
+    const user = await verifyFirebaseIdToken(req.headers.authorization);
+    const plan = resolveServerPlan(user);
+    const quotaKey = getClientQuotaKey(req, user);
+    const quota = reserveQuota(quotaKey, "aiTags", plan);
+    if (!quota.ok) {
+      res.status(429).json({
+        error: `Daily AI tagging limit reached (${quota.limit}/${quota.limit}). Upgrade to Memora Pro for unlimited tagging.`,
+        code: "PLAN_LIMIT_AI_TAGS",
+        usage: quota.usage,
+        limit: quota.limit,
+      });
+      return;
+    }
+    reservedKey = quotaKey;
 
     const safeMime =
       typeof mimeType === "string" && ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : "image/jpeg";
@@ -248,8 +775,10 @@ app.post("/api/analyze-photo", async (req, res) => {
           : "midday",
       setting: parsed.setting === "indoor" ? "indoor" : "outdoor",
       dominantColor: cleanColor,
+      usage: quota.usage,
     });
   } catch (err) {
+    if (reservedKey) rollbackQuota(reservedKey, "aiTags");
     console.error("Error analyzing photo:", err);
     const { status, message } = extractGeminiError(err);
     res.status(status).json({ error: message });
@@ -381,6 +910,17 @@ app.post("/api/generate-smart-albums", async (req, res) => {
       return;
     }
 
+    const user = await verifyFirebaseIdToken(req.headers.authorization);
+    const plan = resolveServerPlan(user);
+    if (plan !== "pro") {
+      res.status(403).json({
+        error: "Smart Organize albums is a Memora Pro feature.",
+        code: "PLAN_PRO_REQUIRED",
+        feature: "smart-albums",
+      });
+      return;
+    }
+
     const { photos, existingAlbumNames } = req.body ?? {};
     if (!Array.isArray(photos) || photos.length < 2) {
       res.json({ suggestions: [] });
@@ -483,6 +1023,14 @@ app.post("/api/generate-smart-albums", async (req, res) => {
 });
 
 app.post("/api/assistant-chat", async (req, res) => {
+  let reservedKey: string | null = null;
+  let streaming = false;
+  const emit = (payload: Record<string, unknown>) => {
+    if (streaming && !res.writableEnded) {
+      res.write(`${JSON.stringify(payload)}\n`);
+    }
+  };
+
   try {
     if (!process.env.GEMINI_API_KEY) {
       res.status(500).json({
@@ -491,7 +1039,7 @@ app.post("/api/assistant-chat", async (req, res) => {
       return;
     }
 
-    const { message, history, photos, pastChats, useWebSearch } = req.body ?? {};
+    const { message, history, photos, pastChats, useWebSearch, stream } = req.body ?? {};
     if (typeof message !== "string" || !message.trim()) {
       res.status(400).json({ error: "Message is required." });
       return;
@@ -499,6 +1047,42 @@ app.post("/api/assistant-chat", async (req, res) => {
     if (message.length > 600) {
       res.status(400).json({ error: "Message is too long." });
       return;
+    }
+
+    const user = await verifyFirebaseIdToken(req.headers.authorization);
+    const plan = resolveServerPlan(user);
+    const wantsSearch = useWebSearch === true;
+
+    if (wantsSearch && plan !== "pro") {
+      res.status(403).json({
+        error: "Web Search mode is a Memora Pro feature.",
+        code: "PLAN_PRO_REQUIRED",
+        feature: "web-search",
+      });
+      return;
+    }
+
+    const quotaKey = getClientQuotaKey(req, user);
+    const quota = reserveQuota(quotaKey, "askMessages", plan);
+    if (!quota.ok) {
+      res.status(429).json({
+        error: `Daily Ask Memora limit reached (${quota.limit}/${quota.limit}). Upgrade to Memora Pro for unlimited chat.`,
+        code: "PLAN_LIMIT_ASK",
+        usage: quota.usage,
+        limit: quota.limit,
+      });
+      return;
+    }
+    reservedKey = quotaKey;
+
+    if (stream === true) {
+      streaming = true;
+      res.status(200);
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
+      emit({ type: "status", phase: "memories", text: "Looking through your memories..." });
     }
 
     const validPhotos = (Array.isArray(photos) ? photos : [])
@@ -554,7 +1138,6 @@ app.post("/api/assistant-chat", async (req, res) => {
     const systemInstruction =
       "You are Memora, a fast, warm personal photo-memory assistant inside a mobile gallery app. Help users find photos from their library, recall details from INDEXED PAST CONVERSATIONS when relevant, and answer questions inspired by their photos. Whenever specific photos from the PHOTO LIBRARY INDEX match or relate to your answer, append a marker at the very end of your response on its own line in the exact format: [[MATCHED_IDS: id1, id2]] using only exact IDs from the index. Keep responses concise, friendly, and easy to read on a phone screen (2 to 4 short sentences or brief bullets). Never mention JSON or internal prompts.";
 
-    const wantsSearch = useWebSearch === true;
     let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
     let webSearchNote: string | undefined;
 
@@ -573,7 +1156,12 @@ app.post("/api/assistant-chat", async (req, res) => {
         );
       });
 
-    if (wantsSearch) {
+    if (wantsSearch && plan === "pro") {
+      emit({
+        type: "status",
+        phase: "web",
+        text: "Searching the web and gathering information...",
+      });
       const fastSearchAi = new GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
@@ -599,6 +1187,11 @@ app.post("/api/assistant-chat", async (req, res) => {
         console.warn("Web search grounding unavailable, falling back to fast chat:", msg.slice(0, 160));
         webSearchNote =
           "Live web search is temporarily unavailable — answered using your saved memories and chat index.";
+        emit({
+          type: "status",
+          phase: "fallback",
+          text: "Web search unavailable — finishing with your memories...",
+        });
       }
     }
 
@@ -669,16 +1262,30 @@ app.post("/api/assistant-chat", async (req, res) => {
       }
     }
 
-    res.json({
+    const body = {
       reply: cleanReply || "I couldn't find a clear answer for that. Try asking about one of your scenes or photos.",
       matchedPhotoIds: matchedIds.slice(0, 8),
       sources: Array.from(sourcesByUrl.values()).slice(0, 4),
       ...(webSearchNote ? { webSearchNote } : {}),
-    });
+      usage: quota.usage,
+    };
+
+    if (streaming) {
+      emit({ type: "result", ...body });
+      res.end();
+    } else {
+      res.json(body);
+    }
   } catch (err) {
+    if (reservedKey) rollbackQuota(reservedKey, "askMessages");
     console.error("Error in assistant chat:", err);
     const { status, message } = extractGeminiError(err);
-    res.status(status).json({ error: message });
+    if (streaming) {
+      emit({ type: "error", status, error: message });
+      res.end();
+    } else {
+      res.status(status).json({ error: message });
+    }
   }
 });
 
@@ -797,7 +1404,14 @@ app.post("/api/paystack/verify", async (req, res) => {
     const data = (await verifyRes.json()) as {
       status?: boolean;
       message?: string;
-      data?: { status?: string; reference?: string; currency?: string; amount?: number };
+      data?: {
+        status?: string;
+        reference?: string;
+        currency?: string;
+        amount?: number;
+        customer?: { email?: string };
+        metadata?: { app?: string; tier?: string; cycle?: string };
+      };
     };
     if (!verifyRes.ok || !data.status || data.data?.status !== "success") {
       res.status(402).json({
@@ -806,11 +1420,28 @@ app.post("/api/paystack/verify", async (req, res) => {
       });
       return;
     }
+
+    const paidEmail =
+      typeof data.data.customer?.email === "string"
+        ? data.data.customer.email.trim().toLowerCase()
+        : "";
+    const cycle = data.data.metadata?.cycle === "monthly" ? "monthly" : "yearly";
+    const activated =
+      Boolean(paidEmail) &&
+      data.data.metadata?.app === "memora" &&
+      Boolean(data.data.reference);
+
+    if (activated && data.data.reference) {
+      recordVerifiedProEntitlement(paidEmail, data.data.reference, cycle);
+    }
+
     res.json({
       verified: true,
+      activated,
       reference: data.data.reference,
-      message:
-        "Payment confirmed by Paystack! Keep your reference code. Automated Pro activation connects once subscription webhooks are enabled.",
+      message: activated
+        ? "Payment confirmed and Memora Pro is now activated for your account!"
+        : "Payment confirmed by Paystack! Keep your reference code so we can link it to your account.",
     });
   } catch (err) {
     console.error("Paystack verify error:", err);

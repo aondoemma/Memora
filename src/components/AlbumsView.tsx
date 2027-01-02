@@ -12,9 +12,90 @@ import {
   Image as ImageIcon,
 } from "lucide-react";
 import { usePlan } from "../contexts/PlanContext";
-import { generateSmartAlbums } from "../lib/api";
+import { useLongPress } from "../hooks/useLongPress";
+import { generateSmartAlbums, PlanApiError } from "../lib/api";
 import type { AlbumRecord, PhotoRecord, SmartAlbumSuggestion } from "../types";
+import { AlbumActionSheet } from "./ActionSheet";
 import { PhotoTile } from "./PhotoTile";
+
+interface AlbumCardProps {
+  album: AlbumRecord;
+  list: PhotoRecord[];
+  brokenThumbs: Set<string>;
+  onMarkBroken: (id: string) => void;
+  onOpen: (album: AlbumRecord) => void;
+  onLongPress: (album: AlbumRecord) => void;
+}
+
+function AlbumCard({
+  album,
+  list,
+  brokenThumbs,
+  onMarkBroken,
+  onOpen,
+  onLongPress,
+}: AlbumCardProps) {
+  const cover = list[0];
+  const { handlers, consumeLongPressClick } = useLongPress({
+    onLongPress: () => onLongPress(album),
+  });
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (consumeLongPressClick()) return;
+        onOpen(album);
+      }}
+      {...handlers}
+      className="group overflow-hidden rounded-2xl border border-zinc-200/90 bg-white text-left hover:border-zinc-300 transition-colors cursor-pointer select-none"
+    >
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-zinc-100">
+        {list.length >= 4 ? (
+          <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-0.5 bg-white">
+            {list.slice(0, 4).map((p) => (
+              <img
+                key={p.id}
+                src={p.thumbSrc || p.src}
+                alt={p.title}
+                draggable={false}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            ))}
+          </div>
+        ) : cover && !brokenThumbs.has(cover.id) ? (
+          <img
+            src={cover.thumbSrc || cover.src}
+            alt={cover.title}
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => onMarkBroken(cover.id)}
+            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-zinc-400">
+            <ImageIcon className="h-8 w-8" />
+          </div>
+        )}
+      </div>
+      <div className="px-4 py-3.5">
+        <h2 className="truncate text-base font-semibold text-zinc-900">
+          {album.name}
+        </h2>
+        <p className="mt-0.5 truncate text-xs text-zinc-500 tabular-nums">
+          {list.length} {list.length === 1 ? "photo" : "photos"}
+          {album.description && (
+            <>
+              <span aria-hidden="true"> · </span>
+              {album.description}
+            </>
+          )}
+        </p>
+      </div>
+    </button>
+  );
+}
 
 interface AlbumsViewProps {
   albums: AlbumRecord[];
@@ -25,6 +106,7 @@ interface AlbumsViewProps {
   onSetAlbumPhotos: (albumId: string, photoIds: string[]) => void;
   onOpenPhoto: (photo: PhotoRecord) => void;
   onToggleFavorite: (id: string) => void;
+  onLongPressPhoto?: (photo: PhotoRecord) => void;
 }
 
 export function AlbumsView({
@@ -36,6 +118,7 @@ export function AlbumsView({
   onSetAlbumPhotos,
   onOpenPhoto,
   onToggleFavorite,
+  onLongPressPhoto,
 }: AlbumsViewProps) {
   const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -54,6 +137,7 @@ export function AlbumsView({
   const [generatingSmart, setGeneratingSmart] = useState(false);
   const [smartSuggestions, setSmartSuggestions] = useState<SmartAlbumSuggestion[]>([]);
   const [smartError, setSmartError] = useState<string | null>(null);
+  const [menuAlbumId, setMenuAlbumId] = useState<string | null>(null);
 
   const photoMap = useMemo(() => {
     const map = new Map<string, PhotoRecord>();
@@ -79,6 +163,9 @@ export function AlbumsView({
         setSmartError("No new themes found right now. Add more photos or try again later.");
       }
     } catch (err) {
+      if (err instanceof PlanApiError) {
+        openProModal("smart-albums");
+      }
       setSmartError(err instanceof Error ? err.message : "Could not generate smart albums.");
     } finally {
       setGeneratingSmart(false);
@@ -341,6 +428,7 @@ export function AlbumsView({
                 photo={photo}
                 onOpen={onOpenPhoto}
                 onToggleFavorite={onToggleFavorite}
+                onLongPress={onLongPressPhoto}
               />
             ))}
           </div>
@@ -551,60 +639,46 @@ export function AlbumsView({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {albums.map((album) => {
             const list = photosByAlbum.get(album.id) ?? [];
-            const cover = list[0];
             return (
-              <button
+              <AlbumCard
                 key={album.id}
-                type="button"
-                onClick={() => setActiveAlbumId(album.id)}
-                className="group overflow-hidden rounded-2xl border border-zinc-200/90 bg-white text-left hover:border-zinc-300 transition-colors cursor-pointer"
-              >
-                <div className="relative aspect-[4/3] w-full overflow-hidden bg-zinc-100">
-                  {list.length >= 4 ? (
-                    <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-0.5 bg-white">
-                      {list.slice(0, 4).map((p) => (
-                        <img
-                          key={p.id}
-                          src={p.thumbSrc || p.src}
-                          alt={p.title}
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover"
-                        />
-                      ))}
-                    </div>
-                  ) : cover && !brokenThumbs.has(cover.id) ? (
-                    <img
-                      src={cover.thumbSrc || cover.src}
-                      alt={cover.title}
-                      referrerPolicy="no-referrer"
-                      onError={() => setBrokenThumbs((prev) => new Set(prev).add(cover.id))}
-                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-zinc-400">
-                      <ImageIcon className="h-8 w-8" />
-                    </div>
-                  )}
-                </div>
-                <div className="px-4 py-3.5">
-                  <h2 className="truncate text-base font-semibold text-zinc-900">
-                    {album.name}
-                  </h2>
-                  <p className="mt-0.5 truncate text-xs text-zinc-500 tabular-nums">
-                    {list.length} {list.length === 1 ? "photo" : "photos"}
-                    {album.description && (
-                      <>
-                        <span aria-hidden="true"> · </span>
-                        {album.description}
-                      </>
-                    )}
-                  </p>
-                </div>
-              </button>
+                album={album}
+                list={list}
+                brokenThumbs={brokenThumbs}
+                onMarkBroken={(id) => setBrokenThumbs((prev) => new Set(prev).add(id))}
+                onOpen={(a) => setActiveAlbumId(a.id)}
+                onLongPress={(a) => setMenuAlbumId(a.id)}
+              />
             );
           })}
         </div>
       )}
+
+      {(() => {
+        const menuAlbum = menuAlbumId ? albums.find((a) => a.id === menuAlbumId) ?? null : null;
+        const menuList = menuAlbum ? photosByAlbum.get(menuAlbum.id) ?? [] : [];
+        const menuCover = menuList[0];
+        return (
+          <AlbumActionSheet
+            album={menuAlbum}
+            photoCount={menuList.length}
+            coverSrc={menuCover ? menuCover.thumbSrc || menuCover.src : undefined}
+            onClose={() => setMenuAlbumId(null)}
+            onOpen={(a) => setActiveAlbumId(a.id)}
+            onManagePhotos={(a) => {
+              const current = photosByAlbum.get(a.id) ?? [];
+              setPickerIds(new Set(current.map((p) => p.id)));
+              setActiveAlbumId(a.id);
+              setShowPicker(true);
+            }}
+            onRename={onRenameAlbum}
+            onDelete={(id) => {
+              onDeleteAlbum(id);
+              if (activeAlbumId === id) setActiveAlbumId(null);
+            }}
+          />
+        );
+      })()}
     </section>
   );
 }

@@ -17,7 +17,13 @@ import {
   X,
 } from "lucide-react";
 import { usePlan } from "../contexts/PlanContext";
-import { sendAssistantMessage } from "../lib/api";
+import { useSettings } from "../contexts/SettingsContext";
+import {
+  PlanApiError,
+  sendAssistantMessage,
+  type AssistantStatusEvent,
+} from "../lib/api";
+import { notifyAiReplyReady } from "../lib/notifications";
 import {
   buildIndexedThread,
   searchChatThreads,
@@ -95,6 +101,10 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [sendingStatus, setSendingStatus] = useState<AssistantStatusEvent>({
+    phase: "memories",
+    text: "Looking through your memories...",
+  });
   // Default off so photo & memory chat replies in ~1s without stalling on search quota
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
@@ -107,7 +117,17 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
   const threadsRef = useRef<ChatThread[]>([]);
   threadsRef.current = threads;
 
-  const { isPro, limits, usage, canAsk, recordAskMessage, openProModal } = usePlan();
+  const {
+    isPro,
+    limits,
+    usage,
+    canAsk,
+    recordAskMessage,
+    syncUsageFromServer,
+    refreshPlanStatus,
+    openProModal,
+  } = usePlan();
+  const { settings } = useSettings();
   const canCloudSync = Boolean(isPro && userId && isVerifiedUser);
   const remainingAsk = isPro ? Infinity : Math.max(0, limits.askMessagesPerDay - usage.askMessages);
   const effectiveWebSearch = isPro ? useWebSearch : false;
@@ -246,6 +266,10 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
     setChatError(null);
     setVoiceError(null);
     setShowHistory(false);
+    setSendingStatus({
+      phase: "memories",
+      text: "Looking through your memories...",
+    });
     setSending(true);
 
     // Save user message immediately so it's never lost even if offline
@@ -258,7 +282,11 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
         photos,
         pastChats: pastChatsContext,
         useWebSearch: effectiveWebSearch,
+        onStatus: (evt) => setSendingStatus(evt),
       });
+      if (response.usage) {
+        syncUsageFromServer(response.usage);
+      }
 
       const assistantMsg: ChatMessage = {
         id: makeChatId("a"),
@@ -272,8 +300,14 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
       const messagesWithReply = [...messagesWithUser, assistantMsg];
       setMessages(messagesWithReply);
       void persistThreadUpdate(threadId, createdAt, messagesWithReply, assistantMsg);
+      notifyAiReplyReady(response.reply, settings);
       speakText(response.reply);
     } catch (err) {
+      if (err instanceof PlanApiError) {
+        if (err.usage) syncUsageFromServer(err.usage);
+        void refreshPlanStatus();
+        openProModal(err.code === "PLAN_PRO_REQUIRED" ? "web-search" : "ask-limit");
+      }
       setChatError(err instanceof Error ? err.message : "Could not reach Memora assistant.");
     } finally {
       setSending(false);
@@ -668,10 +702,17 @@ export function AskView({ photos, onOpenPhoto, userId, isVerifiedUser }: AskView
         )}
 
         {sending && (
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-            <span>
-              {effectiveWebSearch ? "Checking memories & web..." : "Looking through your memories..."}
+          <div
+            key={sendingStatus.phase}
+            className="flex items-center gap-2 text-xs text-zinc-500 transition-opacity"
+          >
+            {sendingStatus.phase === "web" ? (
+              <Globe className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
+            ) : (
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
+            )}
+            <span className={sendingStatus.phase === "web" ? "font-medium text-blue-600" : ""}>
+              {sendingStatus.text}
             </span>
           </div>
         )}

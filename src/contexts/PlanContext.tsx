@@ -2,10 +2,14 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useState,
   type ReactNode,
 } from "react";
+import { onAuthStateChanged } from "firebase/auth";
 import { ProPlanModal } from "../components/ProPlanModal";
+import { fetchServerPlanStatus } from "../lib/api";
+import { auth } from "../lib/firebase";
 import {
   PLAN_LIMITS,
   canUseAiTag,
@@ -13,6 +17,7 @@ import {
   incrementAiTagUsageStorage,
   incrementAskUsageStorage,
   loadDailyUsage,
+  saveDailyUsage,
   type DailyUsage,
   type PlanLimits,
   type PlanTier,
@@ -30,6 +35,8 @@ interface PlanContextValue {
   canAsk: boolean;
   recordAiTag: () => DailyUsage;
   recordAskMessage: () => DailyUsage;
+  syncUsageFromServer: (usage: DailyUsage) => void;
+  refreshPlanStatus: () => Promise<void>;
   openProModal: (reason?: ProFeatureKey) => void;
   closeProModal: () => void;
 }
@@ -37,15 +44,46 @@ interface PlanContextValue {
 const PlanContext = createContext<PlanContextValue | null>(null);
 
 export function PlanProvider({ children }: { children: ReactNode }) {
-  // Default strictly to "free" until real Samsung Galaxy Store / payment receipt verification is connected.
-  const plan: PlanTier = "free";
-  const isPro = false;
+  // Always default strictly to "free" until server verifies an active Pro entitlement.
+  const [plan, setPlan] = useState<PlanTier>("free");
+  const isPro = plan === "pro";
   const limits = PLAN_LIMITS[plan];
 
   const [usage, setUsage] = useState<DailyUsage>(() => loadDailyUsage());
   const [cloudPhotoCount, setCloudPhotoCount] = useState(0);
   const [proModalOpen, setProModalOpen] = useState(false);
   const [proModalReason, setProModalReason] = useState<ProFeatureKey>("general");
+
+  const syncUsageFromServer = useCallback((nextUsage: DailyUsage) => {
+    if (!nextUsage || typeof nextUsage.aiTags !== "number" || typeof nextUsage.askMessages !== "number") {
+      return;
+    }
+    const clean: DailyUsage = {
+      date: nextUsage.date || loadDailyUsage().date,
+      aiTags: Math.max(0, Math.floor(nextUsage.aiTags)),
+      askMessages: Math.max(0, Math.floor(nextUsage.askMessages)),
+    };
+    saveDailyUsage(clean);
+    setUsage(clean);
+  }, []);
+
+  const refreshPlanStatus = useCallback(async () => {
+    try {
+      const server = await fetchServerPlanStatus();
+      setPlan(server.plan);
+      syncUsageFromServer(server.usage);
+    } catch {
+      // Keep strict current state if offline; server enforces caps on every API request
+    }
+  }, [syncUsageFromServer]);
+
+  useEffect(() => {
+    void refreshPlanStatus();
+    const unsub = onAuthStateChanged(auth, () => {
+      void refreshPlanStatus();
+    });
+    return () => unsub();
+  }, [refreshPlanStatus]);
 
   const recordAiTag = useCallback(() => {
     const next = incrementAiTagUsageStorage();
@@ -59,11 +97,15 @@ export function PlanProvider({ children }: { children: ReactNode }) {
     return next;
   }, []);
 
-  const openProModal = useCallback((reason: ProFeatureKey = "general") => {
-    setUsage(loadDailyUsage());
-    setProModalReason(reason);
-    setProModalOpen(true);
-  }, []);
+  const openProModal = useCallback(
+    (reason: ProFeatureKey = "general") => {
+      setUsage(loadDailyUsage());
+      setProModalReason(reason);
+      setProModalOpen(true);
+      void refreshPlanStatus();
+    },
+    [refreshPlanStatus]
+  );
 
   const closeProModal = useCallback(() => {
     setProModalOpen(false);
@@ -85,6 +127,8 @@ export function PlanProvider({ children }: { children: ReactNode }) {
         canAsk,
         recordAiTag,
         recordAskMessage,
+        syncUsageFromServer,
+        refreshPlanStatus,
         openProModal,
         closeProModal,
       }}

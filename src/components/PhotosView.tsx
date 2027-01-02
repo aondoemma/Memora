@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CheckSquare,
   FolderPlus,
@@ -34,6 +34,8 @@ interface PhotosViewProps {
   onRestoreSamples: () => void;
   onCreateAlbumAndAdd: (name: string, photoIds: string[]) => void;
   onShowToast?: (message: string) => void;
+  onLongPressPhoto?: (photo: PhotoRecord) => void;
+  selectRequest?: { photoId: string; nonce: number } | null;
 }
 
 type LibraryFilter = "all" | "videos" | "favorites" | "unindexed";
@@ -68,6 +70,8 @@ export function PhotosView({
   onRestoreSamples,
   onCreateAlbumAndAdd,
   onShowToast,
+  onLongPressPhoto,
+  selectRequest,
 }: PhotosViewProps) {
   const { settings } = useSettings();
   const { isPro, openProModal } = usePlan();
@@ -86,6 +90,12 @@ export function PhotosView({
   const [newAlbumName, setNewAlbumName] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [sharing, setSharing] = useState(false);
+
+  useEffect(() => {
+    if (!selectRequest) return;
+    setSelectMode(true);
+    setSelectedIds(new Set([selectRequest.photoId]));
+  }, [selectRequest]);
 
   const unindexedCount = useMemo(
     () => photos.filter((p) => !p.analyzed).length,
@@ -501,6 +511,7 @@ export function PhotosView({
                     onOpen={onOpenPhoto}
                     onToggleSelect={toggleSelect}
                     onToggleFavorite={onToggleFavorite}
+                    onLongPress={onLongPressPhoto}
                   />
                 ))}
               </div>

@@ -1,17 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FolderOpen,
+  HelpCircle,
   Images,
   Layers,
   MessageSquare,
+  Moon,
   Search,
   Settings,
+  ShieldCheck,
+  Sparkles,
+  Sun,
   Upload,
 } from "lucide-react";
 import { useAuth } from "./contexts/AuthContext";
 import { usePlan } from "./contexts/PlanContext";
 import { useSettings } from "./contexts/SettingsContext";
-import { analyzePhotoScene } from "./lib/api";
+import { analyzePhotoScene, PlanApiError } from "./lib/api";
+import {
+  notifyAutoSaveQueued,
+  notifyBackupSuccess,
+  syncProReminderSchedule,
+} from "./lib/notifications";
 import { canUseAiTag } from "./lib/plan";
 import {
   createCloudAlbum,
@@ -42,10 +52,13 @@ import {
   savePhotosBulk,
 } from "./lib/storage";
 import type { AlbumRecord, AppTab, PhotoRecord } from "./types";
+import { PhotoActionSheet } from "./components/ActionSheet";
 import { AlbumsView } from "./components/AlbumsView";
 import { AskView } from "./components/AskView";
 import { AuthGateScreen } from "./components/AuthGateScreen";
 import { BrandLogo } from "./components/BrandLogo";
+import { HelpModal } from "./components/HelpModal";
+import { LegalModal, type LegalTab } from "./components/LegalModal";
 import { LightboxModal } from "./components/LightboxModal";
 import { PhotosView } from "./components/PhotosView";
 import { OfflineIndicator, PWAInstallBanner } from "./components/PWAInstallButton";
@@ -65,8 +78,17 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: typeof Images }> = [
 
 export default function App() {
   const { user, authReady } = useAuth();
-  const { settings } = useSettings();
-  const { plan, isPro, limits, recordAiTag, openProModal, setCloudPhotoCount } = usePlan();
+  const { settings, resolvedTheme, toggleThemeQuick } = useSettings();
+  const {
+    plan,
+    isPro,
+    limits,
+    recordAiTag,
+    syncUsageFromServer,
+    refreshPlanStatus,
+    openProModal,
+    setCloudPhotoCount,
+  } = usePlan();
   const effectiveCloudQuality = isPro ? settings.cloudBackupQuality : "compact";
 
   const [activeTab, setActiveTab] = useState<AppTab>("photos");
@@ -76,11 +98,22 @@ export default function App() {
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab>("privacy");
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [gallery3DOpen, setGallery3DOpen] = useState(false);
   const [lightboxPhotoId, setLightboxPhotoId] = useState<string | null>(null);
+  const isNativeApp =
+    typeof window !== "undefined" &&
+    Boolean((window as Window & { MemoraNative?: unknown }).MemoraNative);
+  const [photoMenuId, setPhotoMenuId] = useState<string | null>(null);
+  const [selectRequest, setSelectRequest] = useState<{ photoId: string; nonce: number } | null>(
+    null
+  );
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
 
   const [syncing, setSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
@@ -89,10 +122,36 @@ export default function App() {
   const photosRef = useRef<PhotoRecord[]>([]);
   const albumsRef = useRef<AlbumRecord[]>([]);
   const autoSaveRef = useRef<boolean>(settings.autoSaveDeviceMedia);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const pulledUidRef = useRef<string | null>(null);
   const pendingCreatesRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const canCloudSync = Boolean(user && user.emailVerified && settings.autoCloudSync);
+
+  // Keep native 24-hour Pro reminder in sync with plan & notification settings
+  useEffect(() => {
+    if (!authReady || !user) return;
+    syncProReminderSchedule(
+      settings.notificationsEnabled && settings.notifyDailyProTips,
+      isPro
+    );
+  }, [authReady, user, isPro, settings.notificationsEnabled, settings.notifyDailyProTips]);
+
+  // Allow tapping an Android/Web notification to jump directly to the relevant screen
+  useEffect(() => {
+    const win = window as Window & { memoraOpenTab?: (tab: string) => void };
+    win.memoraOpenTab = (tab: string) => {
+      if (tab === "ask") setActiveTab("ask");
+      else if (tab === "pro") openProModal("general");
+      else if (tab === "photos" || tab === "scenes" || tab === "search" || tab === "albums") {
+        setActiveTab(tab);
+      }
+    };
+    return () => {
+      delete win.memoraOpenTab;
+    };
+  }, [openProModal]);
 
   useEffect(() => {
     autoSaveRef.current = settings.autoSaveDeviceMedia;
@@ -166,11 +225,13 @@ export default function App() {
       setSyncing(true);
       setSyncStatus("Checking cloud library...");
       try {
-        const cloud = await fetchCloudLibrary(uid);
+        const cloud = await fetchCloudLibrary(uid, limits.cloudPhotosMax);
+        setCloudPhotoCount(cloud.photos.length);
         const localById = new Map(photosRef.current.map((p) => [p.id, p]));
         const mergedPhotos: PhotoRecord[] = [];
         const cloudIds = new Set<string>();
         const newFromCloud: PhotoRecord[] = [];
+        let eagerBlobFetches = 0;
 
         for (const cp of cloud.photos) {
           cloudIds.add(cp.id);
@@ -193,7 +254,8 @@ export default function App() {
           } else {
             let src = cp.imageUrl ?? "";
             let thumbSrc = cp.imageUrl ?? "";
-            if (!src && cp.hasBlob) {
+            if (!src && cp.hasBlob && eagerBlobFetches < 120) {
+              eagerBlobFetches += 1;
               const blob = await fetchPhotoBlob(uid, cp.id);
               if (blob) {
                 src = blob.dataUrl;
@@ -267,7 +329,7 @@ export default function App() {
         setSyncing(false);
       }
     },
-    [reportCloudError, showToast]
+    [limits.cloudPhotosMax, reportCloudError, setCloudPhotoCount, showToast]
   );
 
   // Pull cloud library once per verified signed-in user session
@@ -311,6 +373,7 @@ export default function App() {
           `Backed up ${uploadedPhotos} photo(s) and ${uploadedAlbums} album(s).`
         );
         showToast(`Backed up ${uploadedPhotos} photos to cloud`);
+        notifyBackupSuccess(uploadedPhotos, uploadedAlbums, settingsRef.current);
       }
     } catch (err) {
       setSyncStatus("Backup paused. Check connection and try again.");
@@ -636,7 +699,19 @@ export default function App() {
       }
       recordAiTag();
       const { imageBase64, mimeType } = await imageSrcToAnalysisBase64(photo.src);
-      const result = await analyzePhotoScene(imageBase64, mimeType);
+      let result;
+      try {
+        result = await analyzePhotoScene(imageBase64, mimeType);
+        if (result.usage) syncUsageFromServer(result.usage);
+      } catch (err) {
+        if (err instanceof PlanApiError) {
+          if (err.usage) syncUsageFromServer(err.usage);
+          void refreshPlanStatus();
+          openProModal("ai-tags");
+          return;
+        }
+        throw err;
+      }
       const updated: PhotoRecord = {
         ...photo,
         title: result.title,
@@ -653,7 +728,7 @@ export default function App() {
       handleUpdatePhoto(updated);
       showToast(`Updated scene: ${result.sceneCategory}`);
     },
-    [plan, openProModal, recordAiTag, handleUpdatePhoto, showToast]
+    [plan, openProModal, recordAiTag, syncUsageFromServer, refreshPlanStatus, handleUpdatePhoto, showToast]
   );
 
   const handleReanalyzeMany = useCallback(
@@ -939,6 +1014,7 @@ export default function App() {
         if (sourceKey) saveImportedKey(sourceKey);
         notify(true);
         showToast(folderTag ? `Auto-saved from ${folderTag}` : "Auto-saved new photo");
+        notifyAutoSaveQueued(folderTag || undefined, settingsRef.current);
 
         if (settings.autoIndexOnUpload && canUseAiTag(plan)) {
           recordAiTag();
@@ -1078,6 +1154,7 @@ export default function App() {
 
         if (payload?.isNew) {
           showToast(folderTag ? `Added video from ${folderTag}` : "Added new video");
+          notifyAutoSaveQueued(folderTag || undefined, settingsRef.current);
           if (settings.autoIndexOnUpload && canUseAiTag(plan)) {
             recordAiTag();
             void (async () => {
@@ -1205,11 +1282,60 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {!isNativeApp && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openProModal("general")}
+                  aria-label="Memora Pro"
+                  title="Memora Pro"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  aria-label="Help and support"
+                  title="Help & Support"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLegalTab("privacy");
+                    setLegalOpen(true);
+                  }}
+                  aria-label="Privacy and legal"
+                  title="Privacy & Terms"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleThemeQuick}
+                  aria-label={resolvedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                  title={resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Settings and account"
+              title="Settings"
               className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {user.photoURL && !avatarFailed ? (
@@ -1251,12 +1377,60 @@ export default function App() {
             <BrandLogo size={26} withWordmark />
           </button>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isNativeApp && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  aria-label="Help and support"
+                  title="Help"
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openProModal("general")}
+                  aria-label="Memora Pro"
+                  title="Memora Pro"
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-600 hover:bg-blue-100 cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLegalTab("privacy");
+                    setLegalOpen(true);
+                  }}
+                  aria-label="Privacy and legal"
+                  title="Privacy & Terms"
+                  className="hidden sm:inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleThemeQuick}
+                  aria-label={resolvedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                  title={resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
+                  className="hidden sm:inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Settings and account"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 cursor-pointer"
             >
               {user.photoURL && !avatarFailed ? (
                 <img
@@ -1267,7 +1441,7 @@ export default function App() {
                   className="h-6 w-6 rounded-full object-cover"
                 />
               ) : (
-                <Settings className="h-4.5 w-4.5 text-zinc-600" />
+                <Settings className="h-4 w-4 text-zinc-600" />
               )}
             </button>
 
@@ -1275,7 +1449,7 @@ export default function App() {
               type="button"
               onClick={() => setUploadOpen(true)}
               aria-label="Add photos or videos"
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />
               Add
@@ -1284,7 +1458,73 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 pt-5 pb-24 sm:px-6 md:pb-12 md:pt-7 lg:px-8">
+      <main
+        className="mx-auto max-w-7xl px-4 pt-5 pb-24 sm:px-6 md:pb-12 md:pt-7 lg:px-8"
+        onTouchStart={(e) => {
+          if (e.touches.length !== 1) return;
+          if (
+            lightboxPhotoId ||
+            photoMenuId ||
+            uploadOpen ||
+            settingsOpen ||
+            helpOpen ||
+            legalOpen ||
+            gallery3DOpen
+          ) {
+            swipeStartRef.current = null;
+            return;
+          }
+          const target = e.target as HTMLElement | null;
+          const interactive = target?.closest(
+            "input, textarea, select, [data-no-swipe], [contenteditable='true']"
+          );
+          let inHorizScroll = false;
+          let node = target;
+          while (node && node !== e.currentTarget) {
+            if (node.scrollWidth > node.clientWidth + 8) {
+              const style = window.getComputedStyle(node);
+              if (style.overflowX === "auto" || style.overflowX === "scroll") {
+                inHorizScroll = true;
+                break;
+              }
+            }
+            node = node.parentElement;
+          }
+          const touch = e.touches[0];
+          swipeStartRef.current = {
+            x: touch.clientX,
+            y: touch.clientY,
+            ignored: Boolean(interactive || inHorizScroll),
+          };
+        }}
+        onTouchEnd={(e) => {
+          const start = swipeStartRef.current;
+          swipeStartRef.current = null;
+          if (!start || start.ignored || e.changedTouches.length !== 1) return;
+          if (
+            lightboxPhotoId ||
+            photoMenuId ||
+            uploadOpen ||
+            settingsOpen ||
+            helpOpen ||
+            legalOpen ||
+            gallery3DOpen
+          ) {
+            return;
+          }
+          const touch = e.changedTouches[0];
+          const dx = touch.clientX - start.x;
+          const dy = touch.clientY - start.y;
+          if (Math.abs(dx) < 72 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+          const idx = NAV_ITEMS.findIndex((item) => item.id === activeTab);
+          if (idx === -1) return;
+          const nextIdx = dx < 0 ? idx + 1 : idx - 1;
+          if (nextIdx >= 0 && nextIdx < NAV_ITEMS.length) {
+            setActiveTab(NAV_ITEMS[nextIdx].id);
+            window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+          }
+        }}
+      >
         <PWAInstallBanner />
         {!loaded ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 pt-8">
@@ -1311,6 +1551,8 @@ export default function App() {
                 onRestoreSamples={handleRestoreSamples}
                 onCreateAlbumAndAdd={(name, ids) => handleCreateAlbum(name, "", ids)}
                 onShowToast={showToast}
+                onLongPressPhoto={(photo) => setPhotoMenuId(photo.id)}
+                selectRequest={selectRequest}
               />
             )}
 
@@ -1324,6 +1566,7 @@ export default function App() {
                   handleCreateAlbum(name, `Grouped from ${name} scene`, ids)
                 }
                 onOpen3D={() => setGallery3DOpen(true)}
+                onLongPressPhoto={(photo) => setPhotoMenuId(photo.id)}
               />
             )}
 
@@ -1337,6 +1580,7 @@ export default function App() {
                 onSaveResultsAsAlbum={(name, ids) =>
                   handleCreateAlbum(name, `Saved from scene search`, ids)
                 }
+                onLongPressPhoto={(photo) => setPhotoMenuId(photo.id)}
               />
             )}
 
@@ -1361,6 +1605,7 @@ export default function App() {
                 onSetAlbumPhotos={handleSetAlbumPhotos}
                 onOpenPhoto={(photo) => setLightboxPhotoId(photo.id)}
                 onToggleFavorite={handleToggleFavorite}
+                onLongPressPhoto={(photo) => setPhotoMenuId(photo.id)}
               />
             )}
           </>
@@ -1438,6 +1683,41 @@ export default function App() {
         onReanalyzePhoto={handleReanalyzePhoto}
         onAddPhotoCopy={handlePhotoAdded}
         onShowToast={showToast}
+      />
+
+      <PhotoActionSheet
+        photo={photoMenuId ? photos.find((p) => p.id === photoMenuId) ?? null : null}
+        albums={albums}
+        onClose={() => setPhotoMenuId(null)}
+        onOpen={(photo) => setLightboxPhotoId(photo.id)}
+        onToggleFavorite={handleToggleFavorite}
+        onDelete={(id) => handleDeleteMany([id])}
+        onAddToAlbum={(photoId, albumId) => handleAddManyToAlbum([photoId], albumId)}
+        onCreateAlbumAndAdd={(name, ids) => handleCreateAlbum(name, "", ids)}
+        onReanalyze={(photo) => {
+          void handleReanalyzePhoto(photo);
+        }}
+        onStartSelect={
+          activeTab === "photos"
+            ? (photoId) => setSelectRequest({ photoId, nonce: Date.now() })
+            : undefined
+        }
+        onShowToast={showToast}
+      />
+
+      <HelpModal
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        onOpenLegal={(tab) => {
+          setLegalTab(tab);
+          setLegalOpen(true);
+        }}
+      />
+
+      <LegalModal
+        open={legalOpen}
+        initialTab={legalTab}
+        onClose={() => setLegalOpen(false)}
       />
 
       <OfflineIndicator />

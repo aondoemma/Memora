@@ -661,34 +661,34 @@ export function ImageEditorModal({
       className="fixed inset-0 z-[60] flex flex-col bg-[#08090D] text-white"
     >
       {/* Top Action Bar */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 pt-[env(safe-area-inset-top,0px)]">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-1.5 border-b border-white/10 px-2 sm:px-3 pt-[env(safe-area-inset-top,0px)] overflow-hidden">
         <button
           type="button"
           onClick={onClose}
           aria-label="Cancel editing"
-          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10 cursor-pointer"
+          className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 inline-flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10 cursor-pointer"
         >
           <X className="h-5 w-5" />
         </button>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           <button
             type="button"
             onClick={handleUndo}
             disabled={!canUndo}
             aria-label="Undo"
-            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-white/85 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+            className="h-9 w-8 sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-lg text-white/85 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
           >
-            <Undo2 className="h-4.5 w-4.5" />
+            <Undo2 className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
           </button>
           <button
             type="button"
             onClick={handleRedo}
             disabled={!canRedo}
             aria-label="Redo"
-            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-white/85 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+            className="h-9 w-8 sm:h-9 sm:w-9 shrink-0 inline-flex items-center justify-center rounded-lg text-white/85 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
           >
-            <Redo2 className="h-4.5 w-4.5" />
+            <Redo2 className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
           </button>
           <button
             type="button"
@@ -696,27 +696,28 @@ export function ImageEditorModal({
             onPointerUp={() => setCompareOriginal(false)}
             onPointerLeave={() => setCompareOriginal(false)}
             aria-label="Hold to compare original"
-            className="min-h-[38px] inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white/85 hover:bg-white/10 cursor-pointer"
+            className="h-9 px-2 sm:px-2.5 shrink-0 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-white/85 hover:bg-white/10 cursor-pointer"
           >
             <Eye className="h-4 w-4" />
             <span className="hidden sm:inline">Original</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             disabled={!imgLoaded || saving}
             onClick={() => handleSave(true)}
-            className="min-h-[36px] rounded-lg border border-white/20 px-2.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            className="h-9 shrink-0 rounded-lg border border-white/20 px-2.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
-            Save Copy
+            <span className="sm:hidden">Copy</span>
+            <span className="hidden sm:inline">Save Copy</span>
           </button>
           <button
             type="button"
             disabled={!imgLoaded || saving}
             onClick={() => handleSave(false)}
-            className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            className="h-9 shrink-0 inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 sm:px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
             Save

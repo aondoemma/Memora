@@ -10,9 +10,15 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from "firebase/firestore";
+import { getDownloadURL, ref as storageRef, uploadString } from "firebase/storage";
 import { ALL_SCENE_CATEGORIES } from "../types";
 import type {
   AlbumRecord,
@@ -23,8 +29,12 @@ import type {
   SettingType,
   TimeOfDay,
 } from "../types";
-import { db, handleFirestoreError, OperationType } from "./firebase";
+import { deleteCloudMedia, uploadCloudMedia } from "./api";
+import { db, handleFirestoreError, OperationType, storage } from "./firebase";
 import { createCloudPreviewPair } from "./imageUtils";
+
+const USE_FIREBASE_STORAGE =
+  import.meta.env.VITE_ENABLE_FIREBASE_STORAGE === "true";
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -187,7 +197,11 @@ export async function ensureUserProfile(user: User): Promise<void> {
   return task;
 }
 
-export async function fetchCloudLibrary(uid: string): Promise<{
+export async function fetchCloudLibrary(
+  uid: string,
+  maxPhotos = 5000,
+  maxAlbums = 500
+): Promise<{
   photos: CloudPhotoDoc[];
   albums: AlbumRecord[];
 }> {
@@ -195,39 +209,71 @@ export async function fetchCloudLibrary(uid: string): Promise<{
   const photosPath = `users/${safeUid}/photos`;
   const albumsPath = `users/${safeUid}/albums`;
 
-  let photos: CloudPhotoDoc[] = [];
-  let albums: AlbumRecord[] = [];
+  const photos: CloudPhotoDoc[] = [];
+  const albums: AlbumRecord[] = [];
+  const targetPhotos = Math.max(1, Math.min(5000, Math.floor(maxPhotos)));
+  const targetAlbums = Math.max(1, Math.min(500, Math.floor(maxAlbums)));
 
   try {
-    const q = query(
-      collection(db, "users", safeUid, "photos"),
-      where("ownerId", "==", safeUid),
-      limit(200)
-    );
-    const snap = await getDocs(q);
-    photos = snap.docs.map((d) => d.data() as CloudPhotoDoc);
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (photos.length < targetPhotos) {
+      const pageSize = Math.min(250, targetPhotos - photos.length);
+      const q: Query<DocumentData> = lastDoc
+        ? query(
+            collection(db, "users", safeUid, "photos"),
+            where("ownerId", "==", safeUid),
+            startAfter(lastDoc),
+            limit(pageSize)
+          )
+        : query(
+            collection(db, "users", safeUid, "photos"),
+            where("ownerId", "==", safeUid),
+            limit(pageSize)
+          );
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        photos.push(d.data() as CloudPhotoDoc);
+      }
+      lastDoc = snap.docs[snap.docs.length - 1];
+      if (snap.docs.length < pageSize) break;
+    }
     photos.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, photosPath);
   }
 
   try {
-    const q = query(
-      collection(db, "users", safeUid, "albums"),
-      where("ownerId", "==", safeUid),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    albums = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: String(data.id),
-        name: String(data.name ?? "Album"),
-        description: String(data.description ?? ""),
-        coverPhotoId: typeof data.coverPhotoId === "string" ? data.coverPhotoId : undefined,
-        createdAt: typeof data.createdAtMs === "number" ? data.createdAtMs : Date.now(),
-      };
-    });
+    let lastAlbumDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (albums.length < targetAlbums) {
+      const pageSize = Math.min(100, targetAlbums - albums.length);
+      const q: Query<DocumentData> = lastAlbumDoc
+        ? query(
+            collection(db, "users", safeUid, "albums"),
+            where("ownerId", "==", safeUid),
+            startAfter(lastAlbumDoc),
+            limit(pageSize)
+          )
+        : query(
+            collection(db, "users", safeUid, "albums"),
+            where("ownerId", "==", safeUid),
+            limit(pageSize)
+          );
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        const data = d.data();
+        albums.push({
+          id: String(data.id),
+          name: String(data.name ?? "Album"),
+          description: String(data.description ?? ""),
+          coverPhotoId: typeof data.coverPhotoId === "string" ? data.coverPhotoId : undefined,
+          createdAt: typeof data.createdAtMs === "number" ? data.createdAtMs : Date.now(),
+        });
+      }
+      lastAlbumDoc = snap.docs[snap.docs.length - 1];
+      if (snap.docs.length < pageSize) break;
+    }
     albums.sort((a, b) => b.createdAt - a.createdAt);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, albumsPath);
@@ -306,15 +352,41 @@ export async function createCloudPhotoWithBlob(
   const blobPath = `users/${safeUid}/photoBlobs/${pid}`;
 
   let hasBlob = false;
+  let storageUrl: string | null = null;
   let previewPair: { dataUrl: string; thumbDataUrl: string } | null = null;
 
   if (!isRemoteOrStaticUrl(photo.src) && photo.src.startsWith("data:")) {
     previewPair = await createCloudPreviewPair(photo.src, qualityMode);
+    if (previewPair) {
+      // Primary: free-tier Cloudinary via signed server proxy (Pro gets crisp 1920px HD, Free gets compact 1024px)
+      const cloudUpload = await uploadCloudMedia(pid, previewPair.dataUrl, qualityMode);
+      if (cloudUpload && cloudUpload.url.length <= 512) {
+        storageUrl = cloudUpload.url;
+        previewPair = null;
+      } else if (USE_FIREBASE_STORAGE) {
+        try {
+          const photoRef = storageRef(storage, `users/${safeUid}/photos/${pid}.jpg`);
+          await uploadString(photoRef, previewPair.dataUrl, "data_url", {
+            contentType: "image/jpeg",
+          });
+          const downloadUrl = await getDownloadURL(photoRef);
+          if (downloadUrl.length <= 512) {
+            storageUrl = downloadUrl;
+            previewPair = null; // Stored in Firebase Storage; skip Firestore blob copy
+          }
+        } catch (storageErr) {
+          console.warn("Firebase Storage unavailable, saving preview in Firestore:", storageErr);
+        }
+      }
+    }
     hasBlob = previewPair !== null;
   }
 
   try {
     const payload = buildPhotoCreatePayload(safeUid, photo, hasBlob);
+    if (storageUrl) {
+      payload.imageUrl = storageUrl;
+    }
     await setDoc(doc(db, "users", safeUid, "photos", pid), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, photoPath);
@@ -334,7 +406,7 @@ export async function createCloudPhotoWithBlob(
     }
   }
 
-  return hasBlob;
+  return hasBlob || Boolean(storageUrl);
 }
 
 export async function updateCloudPhotoFavorite(
@@ -400,8 +472,10 @@ export async function updateCloudPhotoScene(
 
 export async function deleteCloudPhotos(uid: string, ids: string[]): Promise<void> {
   const safeUid = safeId(uid);
+  const safeIds: string[] = [];
   for (const rawId of ids) {
     const pid = safeId(rawId);
+    safeIds.push(pid);
     try {
       await deleteDoc(doc(db, "users", safeUid, "photos", pid));
     } catch (err) {
@@ -412,6 +486,9 @@ export async function deleteCloudPhotos(uid: string, ids: string[]): Promise<voi
     } catch {
       // ignore missing blob doc
     }
+  }
+  if (safeIds.length > 0) {
+    void deleteCloudMedia(safeIds);
   }
 }
 
@@ -480,7 +557,7 @@ export async function syncLocalLibraryToCloud(
     throw new Error("Please verify your email address before syncing to the cloud.");
   }
   await ensureUserProfile(user);
-  const existingCloud = await fetchCloudLibrary(user.uid);
+  const existingCloud = await fetchCloudLibrary(user.uid, Math.max(100, Math.min(5000, maxPhotos)));
   const cloudPhotoIds = new Set(existingCloud.photos.map((p) => p.id));
   const cloudAlbumIds = new Set(existingCloud.albums.map((a) => a.id));
 
